@@ -10,6 +10,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: recursive
       - run: cargo test --locked
       - run: cargo build --release --locked
       - name: Website panel

@@ -1,0 +1,3 @@
+[submodule "modules-src"]
+	path = modules-src
+	url = https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules.git

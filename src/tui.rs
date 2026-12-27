@@ -138,7 +138,7 @@ struct Row {
 pub enum Storage { None, Saved, Failed }
 /// Host-owned state. A web/demo panel can omit modules entirely.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ModuleStatus { NotReady, Available, Downloading { received: u64, total: Option<u64> }, Installing, Installed, Active, Invalid, Failed }
+pub enum ModuleStatus { Available, Downloading { received: u64, total: Option<u64> }, Installing, Installed, Active, Invalid, Failed }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ModuleView { pub status: ModuleStatus, pub rate: Option<(u64,u64)> }
 impl ModuleView { pub fn new(status: ModuleStatus) -> Self { Self { status, rate: None } } }
@@ -186,6 +186,7 @@ pub struct App {
     last_tick: Option<Instant>,
     modules: Option<[ModuleView; 2]>,
     module_request: Option<ModuleKind>,
+    module_remove_request: Option<ModuleKind>,
 }
 impl App {
     /// `fine`: the terminal can draw braille.
@@ -194,7 +195,7 @@ impl App {
             target_cpu: 0.0, target_gpu: 0.0, target_ram: 0.0, shown_cpu: 0.0, shown_gpu: 0.0, shown_ram: 0.0, cpu_ceiling: 20.0, gpu_ceiling: 20.0, memory: None, sequence: 0, sample_ms: 0.0, partial: 0, truncated: false, incomplete: false,
             last_sample: None, sort: Sort::Cpu, descending: true, selected: None, top: 0, shown_top: 0.0,
             last_scroll: None, paused: None, graph_clock: None,
-            settings, changes: Vec::new(), storage: Storage::None, editing: None, fine, epoch: None, stopped: false, layout: Layout::default(), last_tick: None, modules: None, module_request: None }
+            settings, changes: Vec::new(), storage: Storage::None, editing: None, fine, epoch: None, stopped: false, layout: Layout::default(), last_tick: None, modules: None, module_request: None, module_remove_request: None }
     }
 
     pub fn ingest(&mut self, s: Snapshot, now: Instant) {
@@ -260,10 +261,11 @@ impl App {
     pub fn take_changes(&mut self) -> Vec<Item> { std::mem::take(&mut self.changes) }
     pub fn set_module_views(&mut self, views: [ModuleView; 2]) { self.modules = Some(views); }
     pub fn take_module_request(&mut self) -> Option<ModuleKind> { self.module_request.take() }
+    pub fn take_module_remove_request(&mut self) -> Option<ModuleKind> { self.module_remove_request.take() }
     pub fn set_module_active(&mut self, kind: ModuleKind, active: bool) {
         if self.settings.module_active(kind) != active { self.settings.set_module(kind, active); self.changed(kind.item()); }
     }
-    fn settings_count(&self) -> usize { ITEMS.len() + if self.modules.is_some() { 3 } else { 0 } }
+    fn settings_count(&self) -> usize { ITEMS.len() + if self.modules.is_some() { 5 } else { 0 } }
     fn move_setting(&mut self, forward: bool) {
         let count = self.settings_count();
         self.editing = self.editing.map(|i| {
@@ -276,6 +278,8 @@ impl App {
         if let Some(&item) = ITEMS.get(i) { self.change(item, forward); }
         else if let Some(kind) = i.checked_sub(ITEMS.len()+1).and_then(|i|ModuleKind::ALL.get(i).copied()) {
             if self.modules.is_some_and(|m| matches!(m[kind.index()].status, ModuleStatus::Available | ModuleStatus::Installed | ModuleStatus::Active | ModuleStatus::Failed)) { self.module_request=Some(kind); }
+        } else if let Some(kind)=i.checked_sub(ITEMS.len()+3).and_then(|i|ModuleKind::ALL.get(i).copied()) {
+            if self.modules.is_some_and(|m| matches!(m[kind.index()].status, ModuleStatus::Installed|ModuleStatus::Active|ModuleStatus::Invalid|ModuleStatus::Failed)){self.module_remove_request=Some(kind);}
         }
     }
     fn changed(&mut self, item: Item) {
@@ -642,12 +646,17 @@ impl App {
                 Item::Interval => (self.tr("Read processes", "Leer procesos"), format!("{} {} s", self.tr("every", "cada"), s.interval as f64 / 1000.0)),
                 Item::Gpu => (self.tr("Monitor GPU", "Monitorizar GPU"), if !s.gpu { self.tr("Off", "Desactivada") } else if self.card == Gpu::Missing { self.tr("Not available", "No disponible") } else { self.tr("On", "Activada") }.into()),
                 Item::Disk | Item::Network => unreachable!("module rows use their own state"),
-            }} else {
+            }} else if line>=ITEMS.len()+3 {
+                let kind=ModuleKind::ALL[line-ITEMS.len()-3];
+                let label=match kind {ModuleKind::Disk=>self.tr("Remove disk","Quitar disco"),ModuleKind::Network=>self.tr("Remove network","Quitar red")};
+                let status=self.modules.unwrap()[kind.index()].status;
+                let value=if matches!(status,ModuleStatus::Installed|ModuleStatus::Active|ModuleStatus::Failed|ModuleStatus::Invalid){self.tr("Uninstall","Desinstalar")}else{"--"};
+                (label,value.into())
+            } else {
                 let kind = ModuleKind::ALL[line-ITEMS.len()-1];
                 let label = match kind { ModuleKind::Disk=>self.tr("Disk", "Disco"), ModuleKind::Network=>self.tr("Network", "Red") };
                 let status=self.modules.unwrap()[kind.index()].status;
                 let value=match status {
-                    ModuleStatus::NotReady => self.tr("Unavailable", "No disponible").into(),
                     ModuleStatus::Available => self.tr("Download", "Descargar").into(),
                     ModuleStatus::Downloading{received,total:Some(total)} if total>0 => {
                         let pct=(received.saturating_mul(100)/total).min(100); let blocks=(pct*8/100) as usize;

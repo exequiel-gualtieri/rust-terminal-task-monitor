@@ -1,9 +1,11 @@
-//! Windows-only, dependency-free downloader for the two v0.5.0 release assets.
+//! Windows-only dependency-free downloader for signed protocol-1 module releases.
 //! Caller owns the module directory and validates the expected release hashes.
 use std::{ffi::c_void, fs::{self, OpenOptions}, io::{self, Read, Write}, os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}, path::{Path, PathBuf}, ptr::{null, null_mut}, sync::atomic::{AtomicU64, Ordering}};
 pub const MAX_MODULE_BYTES: u64 = 4 * 1024 * 1024;
-const BASE: &str = "https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/download/v0.5.0/";
+const BASE: &str = "https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules/releases/download/";
+#[cfg(feature="module-preview")]
 const DISK: &str = "taskmon-module-disk-v0.5.0-windows-x64.exe";
+#[cfg(feature="module-preview")]
 const NETWORK: &str = "taskmon-module-network-v0.5.0-windows-x64.exe";
 const ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const WINHTTP_FLAG_SECURE: u32 = 0x00800000;
@@ -77,13 +79,23 @@ impl Read for Http {
         if unsafe { WinHttpReadData(self.0,buffer.as_mut_ptr().cast(),size,&mut n) }==0 { Err(io::Error::last_os_error()) } else if n>size { Err(io::Error::other("Invalid WinHTTP read size")) } else { Ok(n as usize) }
     }
 }
-fn allowed_asset(url:&str)->Option<&str> { let name=url.strip_prefix(BASE)?; match name { DISK|NETWORK=>Some(name), _=>None } }
+pub fn valid_version(v:&str)->bool {
+    let parts:Vec<_>=v.split('.').collect();
+    parts.len()==3 && parts.iter().all(|p| !p.is_empty() && p.len()<=5 && p.bytes().all(|b|b.is_ascii_digit()) && (p.len()==1 || !p.starts_with('0')))
+}
+pub fn asset_url(kind:&str,v:&str)->String{format!("{BASE}{kind}-v{v}/taskmon-module-{kind}-v{v}-windows-x64.exe")}
+fn allowed_asset(url:&str)->Option<&str> {
+    let (tag,name)=url.strip_prefix(BASE)?.split_once('/')?;
+    for kind in ["disk","network"] { if let Some(v)=tag.strip_prefix(&format!("{kind}-v")) {
+        if valid_version(v) && name==format!("taskmon-module-{kind}-v{v}-windows-x64.exe"){return Some(name)}
+    }} None
+}
 #[cfg(feature="module-preview")]
 fn preview_asset(url:&str)->Option<&str> { let name=url.strip_prefix("http://127.0.0.1:4399/")?; match name { DISK|NETWORK=>Some(name), _=>None } }
 #[cfg(not(feature="module-preview"))]
 fn preview_asset(_url:&str)->Option<&str> { None }
 fn allowed_final(url:&str)->bool { allowed_asset(url).is_some() || url.starts_with("https://release-assets.githubusercontent.com/") || url.starts_with("https://objects.githubusercontent.com/") }
-fn hash_bytes(bytes:&mut [u8])->Result<String,String>{
+pub fn hash_bytes(bytes:&mut [u8])->Result<String,String>{
     let mut h=null_mut(); let mut output=[0u8;32];
     if bytes.len() as u64>MAX_MODULE_BYTES { return Err("Module exceeds size limit".into()); }
     // SAFETY: all pointers are valid; SHA256 names the Windows CNG algorithm. Provider is closed below.
@@ -173,6 +185,22 @@ pub fn download(url:&str,dest:&Path,expected_sha256:&str,progress:impl FnMut(u64
     let total=request.number_header(WINHTTP_QUERY_CONTENT_LENGTH)?.map(u64::from);
     install_reader(&mut request,dest,expected_sha256,total,progress)
 }
+/// Fetch only the exact, small signed catalog. No redirect, credentials, or arbitrary URLs.
+pub fn fetch_catalog(kind:&str)->Result<Vec<u8>,String>{
+    if !matches!(kind,"disk"|"network"){return Err("Unknown module".into())}
+    let path=format!("/exequiel-gualtieri/rust-terminal-task-monitor-modules/main/catalog/{kind}.txt");
+    let session=Http::new(unsafe {WinHttpOpen(wide("Taskmon/0.6").as_ptr(),4,null(),null(),0)},"Catalog session")?;
+    if unsafe {WinHttpSetTimeouts(session.0,10000,10000,15000,15000)}==0{return Err(last_error("Catalog timeouts"))}
+    let connect=Http::new(unsafe {WinHttpConnect(session.0,wide("raw.githubusercontent.com").as_ptr(),443,0)},"Catalog connect")?;
+    let request=Http::new(unsafe {WinHttpOpenRequest(connect.0,wide("GET").as_ptr(),wide(&path).as_ptr(),null(),null(),null(),WINHTTP_FLAG_SECURE)},"Catalog request")?;
+    request.option(WINHTTP_OPTION_DISABLE_FEATURE,1|4)?;
+    request.option(WINHTTP_OPTION_AUTOLOGON_POLICY,2)?;
+    request.option(WINHTTP_OPTION_REDIRECT_POLICY,0)?;
+    if unsafe {WinHttpSendRequest(request.0,null(),0,null_mut(),0,0,0)}==0 || unsafe {WinHttpReceiveResponse(request.0,null_mut())}==0 {return Err(last_error("Catalog HTTP"))}
+    if request.number_header(WINHTTP_QUERY_STATUS_CODE)?!=Some(200) || request.current_url()?!=format!("https://raw.githubusercontent.com{path}") {return Err("Unexpected catalog response".into())}
+    let mut bytes=Vec::new();request.take(513).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.is_empty()||bytes.len()>512{return Err("Invalid catalog size".into())}Ok(bytes)
+}
 #[cfg(test)]
 pub fn install_fixture(bytes:&[u8],dest:&Path,expected_sha256:&str,progress:impl FnMut(u64,Option<u64>))->Result<(),String> {
     install_reader(bytes,dest,expected_sha256,Some(bytes.len() as u64),progress)
@@ -185,6 +213,6 @@ mod tests {
     #[test] fn fixture_success_and_progress(){ let d=fixture();let p=d.join("mod.exe"); let mut progress=Vec::new(); install_fixture(b"abc",&p,ABC,|a,b|progress.push((a,b))).unwrap(); assert_eq!(sha256_file(&p).unwrap(),ABC); assert_eq!(progress,vec![(0,Some(3)),(3,Some(3))]); fs::remove_file(p).unwrap();fs::remove_dir(d).unwrap(); }
     #[test] fn bad_hash_no_install(){let d=fixture();let p=d.join("mod.exe");assert!(install_fixture(b"xyz",&p,ABC,|_,_|{}).is_err());assert!(fs::read_dir(&d).unwrap().next().is_none());fs::remove_dir(d).unwrap();}
     #[test] fn refuses_existing_and_oversize(){let d=fixture();let p=d.join("mod.exe");fs::write(&p,b"keep").unwrap();assert!(install_fixture(b"abc",&p,ABC,|_,_|{}).is_err());assert_eq!(fs::read(&p).unwrap(),b"keep");fs::remove_file(&p).unwrap();assert!(install_reader(&b"abc"[..],&p,ABC,Some(MAX_MODULE_BYTES+1),|_,_|{}).is_err());assert!(fs::read_dir(&d).unwrap().next().is_none());fs::remove_dir(d).unwrap();}
-    #[test] fn reject_bad_urls(){let valid=format!("{BASE}{DISK}");assert!(allowed_asset(&valid).is_some());assert!(allowed_asset(&format!("{valid}?x=1")).is_none());assert!(!allowed_final("https://release-assets.githubusercontent.com.evil.example/a"));assert!(!allowed_final("http://release-assets.githubusercontent.com/a"));}
+    #[test] fn reject_bad_urls(){let valid=asset_url("disk","1.0.0");assert!(allowed_asset(&valid).is_some());assert!(allowed_asset(&format!("{valid}?x=1")).is_none());assert!(!allowed_final("https://release-assets.githubusercontent.com.evil.example/a"));assert!(!allowed_final("http://release-assets.githubusercontent.com/a"));}
 }
 

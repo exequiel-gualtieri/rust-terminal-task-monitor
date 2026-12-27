@@ -249,3 +249,34 @@ fn real_module_download_and_activation() {
     let _=std::fs::remove_dir_all(&folder);
     println!("no startup downloads; both modules streamed, verified, installed, activated, sampled and disabled");
 }
+
+/// Explicit network-enabled smoke test of the actual public, signed independent releases.
+#[test]
+#[ignore = "requires official module catalog network access"]
+fn public_module_catalog_download(){
+    let exe=std::env::var("TASKMON_EXE").expect("point at production release executable");
+    let dir=std::env::temp_dir().join(format!("taskmon-public-test-{}",std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let local=dir.join("taskmon.exe");std::fs::copy(exe,&local).unwrap();
+    let s=Session::start(&local);
+    for _ in 0..10{s.resize(120,36);let w=s.info().window;if w.right-w.left>=100{break}std::thread::sleep(Duration::from_millis(100));}
+    let down=||s.key(0x28,0,0x100);let enter=||s.key(0x0d,13,0);let settings=||s.key(0x53,b's'.into(),0);
+    s.wait("first sample",|r|header(r).is_some_and(|(_,h)|!h.contains("PROCESS (0)")));
+    assert!(!dir.join("modules").exists());
+    settings();s.wait("module drawer",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Download")));
+    for _ in 0..7{down();}enter();
+    s.wait("public disk installed",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Activate")));
+    assert!(dir.join("modules/taskmon-module-disk.exe").is_file());assert!(dir.join("modules/disk.catalog").is_file());
+    enter();s.wait("disk active",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Deactivate")));
+    down();enter();s.wait("public network installed",|r|r.iter().any(|r|r.contains("Network")&&r.contains("Activate")));
+    assert!(dir.join("modules/taskmon-module-network.exe").is_file());assert!(dir.join("modules/network.catalog").is_file());
+    enter();s.wait("network active",|r|r.iter().any(|r|r.contains("Network")&&r.contains("Deactivate")));
+    settings();s.wait("real samples",|r|r.iter().any(|l|l.contains("DISK")&&l.contains("Read:"))&&r.iter().any(|l|l.contains("NETWORK")&&l.contains("Down:")));
+    settings();for _ in 0..9{down();}enter();
+    s.wait("disk uninstalled",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Download")));
+    assert!(!dir.join("modules/taskmon-module-disk.exe").exists());assert!(!dir.join("modules/disk.catalog").exists());
+    down();enter();s.wait("network uninstalled",|r|r.iter().any(|r|r.contains("Network")&&r.contains("Download")));
+    assert!(!dir.join("modules/taskmon-module-network.exe").exists());assert!(!dir.join("modules/network.catalog").exists());
+    s.key(0x51,b'q'.into(),0);s.assert_clean_exit("public module test quit");drop(s);
+    println!("Both real GitHub modules authenticated, downloaded, activated and uninstalled. Test sandbox: {}",dir.display());
+}

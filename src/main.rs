@@ -1,5 +1,6 @@
 #[cfg(windows)] mod gpu;
 #[cfg(windows)] mod module_download;
+#[cfg(windows)] mod module_catalog;
 #[cfg(windows)] mod module_host;
 mod model;
 #[cfg(windows)] mod console;
@@ -172,6 +173,7 @@ fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<
         if !events.is_empty(){last_input=Some(now);}
         for e in events.drain(..){if !app.handle(e,now){return Ok(())}}
         if let Some(kind)=app.take_module_request(){if let Some(active)=modules.request(kind){app.set_module_active(kind,active)}}
+        if let Some(kind)=app.take_module_remove_request(){if let Some(active)=modules.remove(kind){app.set_module_active(kind,active)}}
         let stopped=modules.poll(now);
         for kind in settings::ModuleKind::ALL{if stopped[kind.index()]{app.set_module_active(kind,false);}}
         app.set_module_views(modules.views());

@@ -1,4 +1,3 @@
-# Pushing a v* tag builds and publishes the executables with their SHA-256 checksum.
 name: Release
 on:
   push:
@@ -10,35 +9,18 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Build optional module executables first
-        run: cargo build --release --locked --bin taskmon-module-disk --bin taskmon-module-network
-      - name: Pin the exact released module bytes in the core
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          "TASKMON_DISK_SHA256=$((Get-FileHash target/release/taskmon-module-disk.exe -Algorithm SHA256).Hash.ToLower())" >> $env:GITHUB_ENV
-          "TASKMON_NETWORK_SHA256=$((Get-FileHash target/release/taskmon-module-network.exe -Algorithm SHA256).Hash.ToLower())" >> $env:GITHUB_ENV
+        with:
+          submodules: recursive
       - run: cargo test --locked
-      - run: cargo build --release --locked --bin taskmon --bin taskmon-gui
-      - name: Package and publish
+      - run: cargo build --release --locked --bin taskmon
+      - name: Publish clean portable download
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $zip = "taskmon-$env:TAG-windows-x64.zip"
-          Compress-Archive -Path target/release/taskmon.exe, target/release/taskmon-gui.exe, LICENSE, NOTICE, README.md -DestinationPath $zip
-          "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Set-Content "$zip.sha256"
-          $disk = "taskmon-module-disk-$env:TAG-windows-x64.exe"
-          $network = "taskmon-module-network-$env:TAG-windows-x64.exe"
-          Copy-Item target/release/taskmon-module-disk.exe $disk
-          Copy-Item target/release/taskmon-module-network.exe $network
-          if ((Get-FileHash $disk).Hash.ToLower() -ne $env:TASKMON_DISK_SHA256 -or (Get-FileHash $network).Hash.ToLower() -ne $env:TASKMON_NETWORK_SHA256) { throw 'Module bytes differ from the hashes pinned in the core' }
-          "$env:TASKMON_DISK_SHA256  $disk" | Set-Content "$disk.sha256"
-          "$env:TASKMON_NETWORK_SHA256  $network" | Set-Content "$network.sha256"
-          # The first modular release is a prerelease until the owner tests GitHub downloads.
-          $flags = @()
-          if ($env:TAG -eq 'v0.5.0') { $flags = @('--prerelease','--latest=false') }
-          gh release create $env:TAG $zip "$zip.sha256" $disk "$disk.sha256" $network "$network.sha256" --verify-tag --generate-notes --title "Rust Terminal Task Monitor $env:TAG" @flags
+          $exe="taskmon-windows-x64.exe"
+          Copy-Item target/release/taskmon.exe $exe
+          gh release create $env:TAG $exe --verify-tag --generate-notes --title "Rust Terminal Task Monitor $env:TAG" --prerelease --latest=false
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

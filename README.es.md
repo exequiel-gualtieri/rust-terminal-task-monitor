@@ -18,7 +18,7 @@
 - **Sin dependencias de terceros.** Rust y las funciones de Windows.
 
 ## Instalar
-Para Windows 10 y 11 de 64 bits. Descarga el `.zip` de la [última versión](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/latest), descomprímelo y abre `taskmon.exe`. Para verlo en español, abre Ajustes (`S`) y elige Español, o ábrelo con `--lang es`. No está firmado, así que Windows puede mostrar un aviso la primera vez.
+Objetivo Windows 10/11 x64 (pendiente validación en un equipo Windows 10 real). Descarga el ejecutable portable de la [0.6.0 de prueba](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/tag/v0.6.0) y ábrelo. La [última versión estable](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/latest) sigue disponible en ZIP. Para verlo en español, abre Ajustes (S). El ejecutable no tiene firma Authenticode; Windows puede mostrar un aviso.
 
 Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior: `cargo build --release`.
 
@@ -39,11 +39,11 @@ Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior: `cargo bui
 
 `--smooth` mantiene siempre 30 fotogramas por segundo, con cerca del doble de CPU. El resto de opciones, con `--help`.
 
-### Módulos opcionales (0.5.0)
+### Módulos opcionales (0.6.0 de prueba)
 
-En Ajustes (`S`), selecciona Disco o Red y Descargar. La barra refleja los bytes recibidos de verdad. El núcleo comprueba el SHA-256 exacto fijado al construir la versión oficial: rechaza archivos inválidos e instala solo el recurso compatible. Una vez instalado, elige Activar o Desactivar; el proceso propio de cada módulo se detiene al desactivarlo. El núcleo funciona sin conexión y sin módulos instalados. Los binarios opcionales viven en `modules/` junto a `taskmon.exe`. No hay registros, informes ni captura de tráfico. Disco muestra tasas agregadas de lectura/escritura física; Red muestra bajada/subida agregadas de interfaces activas (físicas o, si no hay, virtuales). No hay desglose por proceso. GPU sigue integrada.
+En Ajustes (S), selecciona Disco o Red y Descargar. La barra refleja los bytes recibidos. Los módulos tienen sus propias publicaciones en el [repositorio independiente de módulos](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules), vinculado como submódulo Git. El núcleo verifica la firma del catálogo de protocolo 1 con una clave pública integrada y comprueba SHA-256 antes de instalar y activar. No hay conexiones en segundo plano. Los colectores se detienen al desactivarlos; elige Desinstalar para retirar sus archivos y Descargar para obtener la versión compatible vigente. GPU sigue integrada. Sin informes, captura de tráfico ni permisos elevados.
 
-Una compilación de desarrollo sin los hashes oficiales desactiva intencionadamente las descargas. El workflow de publicación compila los módulos primero, fija sus hashes en el núcleo y publica cada paquete separado. La prueba local con la opción de loopback nunca se incluye en la versión pública.
+La publicación principal solo contiene el EXE portable. Los módulos llevan versiones independientes. La 0.5.0 conserva sus archivos originales y no consume el nuevo catálogo. Las mediciones siguientes corresponden a la 0.5.0, no a una nueva medición de la 0.6.0.
 
 ## Comparado con el Administrador de tareas
 

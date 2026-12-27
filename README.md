@@ -18,12 +18,12 @@
 - **No third-party dependencies.** Just Rust and the Windows API.
 
 ## Install
-For 64-bit Windows 10 and 11. Download the `.zip` from the [latest release](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/latest), extract it and open `taskmon.exe`. The programs are unsigned, so Windows may show a warning the first time.
+Windows 10/11 x64 target (Windows 10 still needs a real-device validation). Download the portable EXE from the [0.6.0 preview](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/tag/v0.6.0) and open it. The [latest stable release](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/latest) remains available as a ZIP. The executables are not Authenticode-signed; Windows may warn on first run.
 
 To build it yourself you need [Rust](https://rustup.rs) 1.82 or later:
 
 ```powershell
-git clone https://github.com/exequiel-gualtieri/rust-terminal-task-monitor.git
+git clone --recurse-submodules https://github.com/exequiel-gualtieri/rust-terminal-task-monitor.git
 cd rust-terminal-task-monitor
 cargo build --release
 .\target\release\taskmon.exe
@@ -42,11 +42,11 @@ cargo build --release
 | `A` | ASCII only |
 | `Q` `Esc` `Ctrl+C` | Quit |
 
-### Optional modules (0.5.0)
+### Optional modules (0.6.0 preview)
 
-In the settings drawer (`S`), select Disk or Network and choose Download. Actual received bytes drive the progress bar. The core validates the exact SHA-256 pinned when the official release is built; it refuses an invalid file and installs only the matching release asset. After installation, select Activate or Deactivate. A module is a separate read-only process that stops when deactivated. The core works offline with no modules installed; optional binaries live in `modules/` beside `taskmon.exe`. No logs, reports or traffic capture. Disk displays aggregate physical disk reads/writes; Network displays aggregate receive/send rates for active interfaces (physical, with virtual fallback when necessary). No per-process attribution. GPU remains built in.
+In Settings (S), select Disk or Network and Download. The progress bar shows actual downloaded bytes. Modules are published separately in the [module repository](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules), linked as a Git submodule. The core verifies the signed protocol-1 catalog using an embedded public key, then verifies SHA-256 before installation and activation. No background network access. The collectors stop when disabled; select Uninstall to remove their local files, then Download to obtain the current compatible release. GPU remains built in. There are no reports, packet capture, or added privileges.
 
-A development build without the pinned release hashes intentionally disables module downloads. Only the release workflow builds the module assets, pins their hashes in the released core and publishes the three independent downloads. Local integration tests can use the fixed loopback preview feature; that feature must never be enabled in the public build.
+The core release contains only the portable EXE. The module versions and protocol are independent of the core version. The 0.5.0 preview remains available with its original pinned assets; it cannot consume a new catalog. The measurements below are from 0.5.0, not a fresh 0.6.0 benchmark.
 
 ### Settings
 

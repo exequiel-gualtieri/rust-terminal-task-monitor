@@ -18,7 +18,7 @@
 - **Sin dependencias de terceros.** Rust y las funciones de Windows.
 
 ## Instalar
-Para Windows 10 y 11 de 64 bits. Descarga el `.zip` de la [última versión](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/latest), descomprímelo y abre `taskmon.exe`. Para verlo en español, pulsa `L` o ábrelo con `--lang es`. No está firmado, así que Windows puede mostrar un aviso la primera vez.
+Para Windows 10 y 11 de 64 bits. Descarga el `.zip` de la [última versión](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/latest), descomprímelo y abre `taskmon.exe`. Para verlo en español, abre Ajustes (`S`) y elige Español, o ábrelo con `--lang es`. No está firmado, así que Windows puede mostrar un aviso la primera vez.
 
 Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior: `cargo build --release`.
 
@@ -29,13 +29,13 @@ Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior: `cargo bui
 | `C` `G` `M` `P` `N`, o clic en la cabecera | Ordenar por CPU, GPU, RAM, PID o nombre. Repite para invertir |
 | `D` | Alternar puntos finos y bloques |
 | `+` `-` | Ver menos o más tiempo |
-| `S` | Ajustes, junto a la lista. Se cambian con las flechas o con clics. `Esc` los cierra |
+| `S` | Panel lateral de ajustes (pantalla completa en ventanas estrechas). Flechas o clics; `S` o `Esc` lo cierran |
+| `V` | Alternar vista simple (CPU y RAM) y completa (con GPU); desactiva también su muestreo |
 | `Espacio` | Pausar |
 | `A` | Solo ASCII |
-| `L` | Inglés o español |
 | `Q` `Esc` `Ctrl+C` | Salir |
 
-**Ajustes.** Idioma, colores (noche, ámbar, claro o alto contraste), modo de las gráficas, tiempo visible, fluidez, intervalo de lectura y GPU. Se ven al instante y se guardan en `taskmon.ini`, junto a `taskmon.exe`. El programa crea ese archivo con los valores por defecto la primera vez que se abre; también puedes editarlo a mano, o borrarlo para empezar de cero.
+**Ajustes.** Idioma, colores (noche, ámbar, claro, alto contraste o Windows (CPU azul claro, RAM azul oscuro y GPU morada)), modo de las gráficas, tiempo visible, fluidez, intervalo de lectura y GPU. Se ven al instante y se guardan en `taskmon.ini`, junto a `taskmon.exe`. El programa crea ese archivo con los valores por defecto la primera vez que se abre; también puedes editarlo a mano, o borrarlo para empezar de cero.
 
 `--smooth` mantiene siempre 30 fotogramas por segundo, con cerca del doble de CPU. El resto de opciones, con `--help`.
 

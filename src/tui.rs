@@ -28,8 +28,15 @@ static CONTRAST: Theme = Theme {
     bg: (0, 0, 0), panel: (0, 0, 0), line: (150, 150, 150), text: (255, 255, 255), muted: (214, 214, 214), accent: (255, 255, 0), selected: (0, 60, 160), fresh: (0, 255, 120),
     cpu: [(0, 230, 120), (255, 225, 0), (255, 80, 80)], gpu: [(255, 140, 40), (255, 190, 60), (255, 240, 160)], ram: [(80, 170, 255), (170, 150, 255), (255, 130, 220)],
 };
+/// Task Manager-inspired palette; the hue identifies the resource even at high load.
+static WINDOWS: Theme = Theme {
+    bg: (22, 23, 26), panel: (32, 34, 39), line: (64, 69, 82), text: (237, 239, 244), muted: (162, 170, 185), accent: (125, 211, 252), selected: (38, 64, 88), fresh: (110, 231, 183),
+    cpu: [(40, 143, 194), (83, 194, 238), (157, 227, 255)],
+    gpu: [(111, 70, 181), (157, 112, 225), (194, 151, 248)],
+    ram: [(36, 74, 164), (53, 101, 204), (74, 126, 222)],
+};
 fn theme(colors: Colors) -> &'static Theme {
-    match colors { Colors::Night => &NIGHT, Colors::Amber => &AMBER, Colors::Light => &LIGHT, Colors::Contrast => &CONTRAST }
+    match colors { Colors::Night => &NIGHT, Colors::Amber => &AMBER, Colors::Light => &LIGHT, Colors::Contrast => &CONTRAST, Colors::Windows => &WINDOWS }
 }
 
 /// Graphs run slightly behind, so they always interpolate between two real samples.
@@ -132,7 +139,7 @@ pub enum Storage { None, Saved, Failed }
 
 /// Position of each area in the last frame, to translate clicks.
 #[derive(Default, Clone, Copy)]
-struct Layout { list_y: usize, list_h: usize, pid_x: usize, cpu_x: usize, gpu_x: usize, ram_x: usize, list_w: usize, set: Rows }
+struct Layout { list_y: usize, list_h: usize, pid_x: usize, cpu_x: usize, gpu_x: usize, ram_x: usize, list_w: usize, set: Rows, settings_toggle: Option<(usize, usize, usize)> }
 /// Settings rows: `first` is the one at `y`, and each takes `step` lines. Values start at `value_x`.
 #[derive(Default, Clone, Copy)]
 struct Rows { x: usize, y: usize, value_x: usize, step: usize, first: usize, count: usize }
@@ -250,7 +257,7 @@ impl App {
             self.gpu.clear();
             (self.target_gpu, self.shown_gpu) = (0.0, 0.0);
             if self.card != Gpu::Missing { self.card = Gpu::Waiting; }
-            for r in &mut self.rows { r.gpu = 0.0; }
+            for r in &mut self.rows { r.gpu = 0.0; r.shown_gpu = 0.0; }
             if self.sort == Sort::Gpu { self.set_sort(Sort::Cpu); }
         }
     }
@@ -326,9 +333,9 @@ impl App {
             Input::Char('p' | 'P') => self.set_sort(Sort::Pid),
             Input::Char('n' | 'N') => self.set_sort(Sort::Name),
             Input::Char('g' | 'G') => if self.has_gpu() { self.set_sort(Sort::Gpu) },
+            Input::Char('v' | 'V') => self.change(Item::Gpu, true),
             Input::Char('a' | 'A') => { self.settings.drawing = if self.style() == Style::Ascii { Drawing::Auto } else { Drawing::Ascii }; self.changed(Item::Drawing); }
             Input::Char('d' | 'D') => { self.settings.drawing = if self.style() == Style::Fine { Drawing::Blocks } else { Drawing::Braille }; self.changed(Item::Drawing); }
-            Input::Char('l' | 'L') => self.change(Item::Lang, true),
             Input::Char('+') => if self.settings.graph_time > 1 { self.change(Item::GraphTime, false); },
             Input::Char('-') => if self.settings.graph_time < GRAPH_TIMES { self.change(Item::GraphTime, true); },
             Input::Char(' ') => match self.paused.take() {
@@ -342,6 +349,10 @@ impl App {
             Input::Char(_) => {}
             Input::Click(x, y) => {
                 let l = self.layout;
+                if l.settings_toggle.is_some_and(|(start, end, row)| y == row && (start..end).contains(&x)) {
+                    self.editing = if self.editing.is_none() { Some(0) } else { None };
+                    return true;
+                }
                 let row = y.saturating_sub(l.set.y) / l.set.step.max(1);
                 if self.editing.is_some() && x >= l.set.x {
                     if y >= l.set.y && row < l.set.count {
@@ -371,11 +382,11 @@ impl App {
             *shown += (target - *shown) * (1.0 - (-dt * speed).exp());
         };
         ease(&mut self.shown_cpu, self.target_cpu, 6.0);
-        ease(&mut self.shown_gpu, self.target_gpu, 6.0);
+        if self.settings.gpu { ease(&mut self.shown_gpu, self.target_gpu, 6.0); }
         ease(&mut self.shown_ram, self.target_ram, 6.0);
         for r in &mut self.rows {
             ease(&mut r.shown_cpu, r.cpu.unwrap_or(0.0), 6.0);
-            ease(&mut r.shown_gpu, r.gpu, 6.0);
+            if self.settings.gpu { ease(&mut r.shown_gpu, r.gpu, 6.0); }
             ease(&mut r.shown_ram, r.ram.unwrap_or(0) as f64, 6.0);
         }
         self.top = self.top.min(self.rows.len().saturating_sub(self.layout.list_h));
@@ -398,7 +409,11 @@ impl App {
         let panel_h = if h >= 18 { (h * 2 / 5).clamp(6, 20) } else { 3 };
         let has_gpu = self.has_gpu();
         let panels = if has_gpu { 3 } else { 2 };
-        let width = (w - 1 - panels) / panels;
+        // Reserve the entire right-hand column, not just the process table.
+        let settings_w = if self.editing.is_none() { 0 } else if w >= MIN_WIDTH + SETTINGS_WIDTH { SETTINGS_WIDTH } else { w };
+        let monitor_w = w - settings_w;
+        let graph_w = if monitor_w == 0 { w } else { monitor_w };
+        let width = (graph_w - 1 - panels) / panels;
         // Graphs advance at half the pace of the bars: less traffic, no visible difference.
         if self.graph_clock.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(60)) { self.graph_clock = Some(now); }
         let clock = self.paused.unwrap_or(self.graph_clock.unwrap_or(now));
@@ -413,43 +428,44 @@ impl App {
             *shown += (target - *shown) * 0.08;
         };
         ceiling(&mut self.cpu_ceiling, &self.cpu, GRAPH_DELAY);
-        ceiling(&mut self.gpu_ceiling, &self.gpu, self.gpu_delay);
+        if has_gpu { ceiling(&mut self.gpu_ceiling, &self.gpu, self.gpu_delay); }
         let gib = |(used, total): (u64, u64)| format!("{:.1} {} {:.1} GiB", used as f64 / 1073741824.0, self.tr("of", "de"), total as f64 / 1073741824.0);
         // The last panel takes the columns left over.
-        let place = |i: usize| { let x = 1 + i * (width + 1); (x, if i + 1 == panels { w - 1 - x } else { width }) };
-        let (x, pw) = place(0);
-        Panel { x, y: 1, w: pw, h: panel_h, title: "CPU", value: format!("{:.1}%", self.shown_cpu),
-            note: format!("0-{:.0}% | {:.0} s", self.cpu_ceiling, (pw - 4) as f64 * 2.0 * dot), level: self.shown_cpu, ceiling: self.cpu_ceiling, colors: &th.cpu }
-            .draw(c, &self.cpu, plot(GRAPH_DELAY));
-        if has_gpu {
-            let (x, pw) = place(1);
-            let memory = if let Gpu::Ready(s) = &self.card { s.memory } else { None };
-            Panel { x, y: 1, w: pw, h: panel_h, title: "GPU", value: if self.gpu.is_empty() { "...".into() } else { format!("{:.1}%", self.shown_gpu) },
-                note: memory.map_or(String::new(), gib), level: self.shown_gpu, ceiling: self.gpu_ceiling, colors: &th.gpu }
-                .draw(c, &self.gpu, plot(self.gpu_delay));
-        }
-        let (x, pw) = place(panels - 1);
-        Panel { x, y: 1, w: pw, h: panel_h, title: "RAM", value: format!("{:.1}%", self.shown_ram),
-            note: self.memory.map_or(self.tr("N/A", "N/D").into(), gib), level: self.shown_ram, ceiling: 100.0, colors: &th.ram }
-            .draw(c, &self.ram, plot(GRAPH_DELAY));
-        // The settings share the row with the list, or take it whole if the window is narrow.
-        let settings_w = if self.editing.is_none() { 0 } else if w >= MIN_WIDTH + SETTINGS_WIDTH { SETTINGS_WIDTH } else { w };
-        if settings_w < w { self.draw_table(c, now, panel_h + 1, w - settings_w); } else { self.layout = Layout::default(); }
-        if let Some(i) = self.editing { self.draw_settings(c, i, w - settings_w, panel_h + 1, settings_w, (width - 4) as f64 * 2.0 * dot); }
+        let place = |i: usize| { let x = 1 + i * (width + 1); (x, if i + 1 == panels { graph_w - 1 - x } else { width }) };
+        if monitor_w > 0 {
+            let (x, pw) = place(0);
+            Panel { x, y: 1, w: pw, h: panel_h, title: "CPU", value: format!("{:.1}%", self.shown_cpu),
+                note: format!("0-{:.0}% | {:.0} s", self.cpu_ceiling, (pw - 4) as f64 * 2.0 * dot), level: self.shown_cpu, ceiling: self.cpu_ceiling, colors: &th.cpu }
+                .draw(c, &self.cpu, plot(GRAPH_DELAY));
+            if has_gpu {
+                let (x, pw) = place(1);
+                let memory = if let Gpu::Ready(s) = &self.card { s.memory } else { None };
+                Panel { x, y: 1, w: pw, h: panel_h, title: "GPU", value: if self.gpu.is_empty() { "...".into() } else { format!("{:.1}%", self.shown_gpu) },
+                    note: memory.map_or(String::new(), gib), level: self.shown_gpu, ceiling: self.gpu_ceiling, colors: &th.gpu }
+                    .draw(c, &self.gpu, plot(self.gpu_delay));
+            }
+            let (x, pw) = place(panels - 1);
+            Panel { x, y: 1, w: pw, h: panel_h, title: "RAM", value: format!("{:.1}%", self.shown_ram),
+                note: self.memory.map_or(self.tr("N/A", "N/D").into(), gib), level: self.shown_ram, ceiling: 100.0, colors: &th.ram }
+                .draw(c, &self.ram, plot(GRAPH_DELAY));
+            self.draw_table(c, now, panel_h + 1, monitor_w);
+        } else { self.layout = Layout::default(); }
+        if let Some(i) = self.editing { self.draw_settings(c, i, monitor_w, 1, settings_w, (width - 4) as f64 * 2.0 * dot); }
         let ascii = self.style() == Style::Ascii;
         let arrows = if ascii { self.tr("Arrows", "Flechas") } else { "↑↓" };
         let keys = if self.editing.is_some() {
-            vec![(arrows, if ascii { self.tr("choose and change", "elegir y cambiar") } else { self.tr("choose", "elegir") }), ("←→", if ascii { "" } else { self.tr("change", "cambiar") }),
-                ("S", self.tr("close", "cerrar")), ("Q", self.tr("quit", "salir"))]
+            vec![("S", self.tr("close", "cerrar")), (arrows, if ascii { self.tr("choose and change", "elegir y cambiar") } else { self.tr("choose", "elegir") }), ("←→", if ascii { "" } else { self.tr("change", "cambiar") }),
+                ("Q", self.tr("quit", "salir"))]
         } else {
-            vec![(arrows, self.tr("move", "mover")), ("C", "CPU"), ("G", if has_gpu { "GPU" } else { "" }), ("M", "RAM"),
-            ("P", "PID"), ("N", self.tr("name", "nombre")), ("S", self.tr("settings", "ajustes")), ("Q", self.tr("quit", "salir")), ("D", self.tr("detail", "detalle")),
-            ("+/-", self.tr("time", "tiempo")), (self.tr("Space", "Espacio"), self.tr("pause", "pausa")), ("A", "ASCII"), ("L", self.tr("español", "English"))]
+            vec![("S", self.tr("settings", "ajustes")), ("V", if self.settings.gpu { self.tr("simple view", "vista simple") } else { self.tr("full view", "vista completa") }), (arrows, self.tr("move", "mover")), ("C", "CPU"), ("G", if has_gpu { "GPU" } else { "" }), ("M", "RAM"),
+            ("P", "PID"), ("N", self.tr("name", "nombre")), ("Q", self.tr("quit", "salir")), ("D", self.tr("detail", "detalle")),
+            ("+/-", self.tr("time", "tiempo")), (self.tr("Space", "Espacio"), self.tr("pause", "pausa")), ("A", "ASCII")]
         };
         let mut x = 1;
         for (key, what) in keys.into_iter().filter(|k| !k.1.is_empty()) {
             let need = key.chars().count() + what.chars().count() + 3;
             if x + need > w { break; }
+            if key == "S" { self.layout.settings_toggle = Some((x, x + need - 1, h - 1)); }
             c.text(x, h - 1, w, key, th.accent);
             c.text(x + key.chars().count() + 1, h - 1, w, what, th.muted);
             x += need;
@@ -486,7 +502,7 @@ impl App {
         let gpu_x = if has_gpu { ram_x - (bar + 9) } else { ram_x };
         let cpu_x = gpu_x - (bar + 9);
         let pid_x = cpu_x - 8;
-        self.layout = Layout { list_y: y + 1, list_h, pid_x, cpu_x, gpu_x, ram_x, list_w: w, set: Rows::default() };
+        self.layout = Layout { list_y: y + 1, list_h, pid_x, cpu_x, gpu_x, ram_x, list_w: w, set: Rows::default(), settings_toggle: None };
         c.fill(1, y, w - 2, 1, th.panel);
         let arrow = match (ascii, self.descending) { (true, true) => "v", (true, false) => "^", (false, true) => "▼", (false, false) => "▲" };
         let title = |sort: Sort, name: &str| if self.sort == sort { (format!("{name} {arrow}"), th.accent) } else { (name.to_string(), th.muted) };
@@ -555,7 +571,7 @@ impl App {
         let th = c.theme;
         let lines = c.height - y - 2;
         c.fill(x, y, w, lines + 1, th.panel);
-        c.text(x + 2, y, w, self.tr("SETTINGS", "AJUSTES"), th.accent);
+        c.text(x + 2, y, w - 3, self.tr("SETTINGS", "AJUSTES"), th.accent);
         // The last line is for the note about the file, if there is room.
         let room = if lines > ITEMS.len() { lines - 1 } else { lines };
         let step = if room >= ITEMS.len() * 2 { 2 } else { 1 };
@@ -572,14 +588,14 @@ impl App {
                 Item::Lang => (self.tr("Language", "Idioma"), self.tr("English", "Español").to_string()),
                 Item::Colors => (self.tr("Colors", "Colores"), match s.colors {
                     Colors::Night => self.tr("Night", "Noche"), Colors::Amber => self.tr("Amber", "Ámbar"),
-                    Colors::Light => self.tr("Light", "Claro"), Colors::Contrast => self.tr("High contrast", "Alto contraste") }.into()),
+                    Colors::Light => self.tr("Light", "Claro"), Colors::Contrast => self.tr("High contrast", "Alto contraste"), Colors::Windows => "Windows" }.into()),
                 Item::Drawing => (self.tr("Graphs", "Gráficas"), match s.drawing {
                     Drawing::Auto => self.tr("Automatic", "Automático"), Drawing::Braille => "Braille",
                     Drawing::Blocks => self.tr("Blocks", "Bloques"), Drawing::Ascii => "ASCII" }.into()),
                 Item::GraphTime => (self.tr("Time shown", "Tiempo visible"), format!("{seconds:.0} s")),
                 Item::Smooth => (self.tr("Motion", "Fluidez"), if s.smooth { self.tr("Always 30 fps", "Siempre 30 fps") } else { self.tr("15 fps, 30 in use", "15 fps, 30 al usar") }.into()),
                 Item::Interval => (self.tr("Read processes", "Leer procesos"), format!("{} {} s", self.tr("every", "cada"), s.interval as f64 / 1000.0)),
-                Item::Gpu => ("GPU", if self.card == Gpu::Missing { self.tr("Not available", "No disponible") } else if s.gpu { self.tr("Shown", "Visible") } else { self.tr("Hidden", "Oculta") }.into()),
+                Item::Gpu => (self.tr("Monitor GPU", "Monitorizar GPU"), if !s.gpu { self.tr("Off", "Desactivada") } else if self.card == Gpu::Missing { self.tr("Not available", "No disponible") } else { self.tr("On", "Activada") }.into()),
             };
             c.text(x + 2, y, w - FIELD - 4, label, if on { th.text } else { th.muted });
             let pad = 18usize.saturating_sub(value.chars().count()) / 2;
@@ -767,6 +783,38 @@ mod tests {
         assert!(!screen(&c).contains("GPU"));
         a.handle(Input::Char('g'), after(t, 5000)); assert_eq!(pids(&a), [1, 2, 3]);
     }
+    #[test] fn windows_theme_keeps_three_distinct_resource_palettes() {
+        let t = Instant::now(); let mut a = App::new(Settings { colors: Colors::Windows, ..Settings::default() }, true);
+        let mut c = Canvas::new(120, 30); a.handle(Input::Char('s'), t); a.draw(&mut c, t);
+        assert_eq!(c.theme.bg, WINDOWS.bg);
+        assert!(screen(&c).contains("Windows"));
+        for i in 0..3 {
+            assert!(WINDOWS.cpu[i].2 > WINDOWS.cpu[i].1 && WINDOWS.cpu[i].1 > WINDOWS.cpu[i].0);
+            assert!(WINDOWS.ram[i].2 > WINDOWS.ram[i].1 && WINDOWS.ram[i].1 < WINDOWS.cpu[i].1);
+            assert!(WINDOWS.gpu[i].2 > WINDOWS.gpu[i].0 && WINDOWS.gpu[i].0 > WINDOWS.gpu[i].1);
+        }
+    }
+    #[test] fn language_changes_only_in_settings() {
+        let t = Instant::now(); let mut a = App::new(Settings::default(), true);
+        a.handle(Input::Char('l'), t); a.handle(Input::Char('L'), t);
+        assert_eq!(a.settings.lang, Lang::En); assert!(a.take_changes().is_empty());
+        a.handle(Input::Char('s'), t); a.handle(Input::Right, t);
+        assert_eq!(a.settings.lang, Lang::Es); assert_eq!(a.take_changes(), [Item::Lang]);
+    }
+    #[test] fn simple_view_toggles_gpu_and_discards_old_samples() {
+        let t = Instant::now(); let mut a = App::new(Settings::default(), true); let mut c = Canvas::new(120, 30);
+        a.ingest(snapshot(1, 5.0, &[(1, Some(9.0), 1), (2, Some(5.0), 1)]), t);
+        a.ingest_gpu(gpu(40.0, &[(2, 40.0)]), t); a.handle(Input::Char('g'), t);
+        a.handle(Input::Char('v'), t); a.draw(&mut c, t);
+        assert!(!a.settings.gpu && !a.has_gpu() && a.gpu.is_empty());
+        assert_eq!(pids(&a), [1, 2]); assert_eq!(a.take_changes(), [Item::Gpu]);
+        assert!(screen(&c).contains("CPU") && screen(&c).contains("RAM") && !screen(&c).contains("GPU"));
+        a.ingest_gpu(gpu(99.0, &[(2, 99.0)]), t); assert!(a.gpu.is_empty());
+        assert!(!Settings::parse(&a.settings.text()).gpu);
+        a.handle(Input::Char('V'), t); a.draw(&mut c, t);
+        assert!(a.settings.gpu && a.has_gpu() && a.gpu.is_empty());
+        a.ingest_gpu(gpu(12.0, &[(2, 12.0)]), t); assert_eq!(a.gpu.back().unwrap().1, 12.0);
+    }
     #[test] fn holds_place_while_scrolling_and_follows_selection() {
         let t = Instant::now(); let mut a = App::new(Settings::default(), true); let mut c = Canvas::new(100, 30);
         a.ingest(snapshot(1, 5.0, &[(1, Some(9.0), 1), (2, Some(5.0), 1)]), t);
@@ -811,6 +859,15 @@ mod tests {
         a.handle(Input::Char('s'), t); a.draw(&mut wide, t);
         let text = screen(&wide);
         assert!(text.contains("SETTINGS") && text.contains("p1.exe") && text.contains("Saved in taskmon.ini"), "{text}");
+        assert_eq!(a.layout.set.y, 2, "drawer starts under the title, not under graphs");
+        assert_eq!(a.layout.list_w, 120 - SETTINGS_WIDTH);
+        assert!(text.lines().nth(1).unwrap().chars().skip(120 - SETTINGS_WIDTH).collect::<String>().contains("SETTINGS"));
+        let (button_x, _, button_y) = a.layout.settings_toggle.unwrap();
+        a.handle(Input::Click(button_x, button_y), t); a.draw(&mut wide, t);
+        assert!(a.editing.is_none() && a.layout.list_w == 120);
+        let (button_x, _, button_y) = a.layout.settings_toggle.unwrap();
+        a.handle(Input::Click(button_x, button_y), t); a.draw(&mut wide, t);
+        assert!(a.editing.is_some() && a.layout.list_w == 120 - SETTINGS_WIDTH);
         // Arrows act on the settings and not on the list.
         a.handle(Input::Down, t); a.handle(Input::Right, t);
         assert_eq!((a.settings.colors, a.selected.is_none()), (Colors::Amber, true));
@@ -827,12 +884,13 @@ mod tests {
         a.handle(Input::Char('g'), t); assert_eq!(pids(&a), [2, 1]);
         for _ in 0..9 { a.handle(Input::Down, t); }
         a.handle(Input::Enter, t); a.draw(&mut wide, t);
-        assert!(!a.has_gpu() && pids(&a) == [1, 2] && screen(&wide).contains("Oculta"));
+        assert!(!a.has_gpu() && pids(&a) == [1, 2] && screen(&wide).contains("Desactivada"));
         // Every row can be reached in the smallest window.
         let mut small = Canvas::new(MIN_WIDTH, MIN_HEIGHT);
         for i in (0..ITEMS.len()).rev() {
             a.draw(&mut small, t);
             assert!((a.layout.set.first..a.layout.set.first + a.layout.set.count).contains(&i));
+            assert_eq!(a.layout.list_w, 0, "narrow drawer takes over the full body");
             a.handle(Input::Up, t);
         }
         assert!(a.handle(Input::Escape, t) && a.editing.is_none());

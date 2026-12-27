@@ -31,7 +31,7 @@ fn run()->Result<(),String>{
             "--ascii"=>{options.drawing=Drawing::Ascii;given.push(Item::Drawing);},
             "--smooth"=>{options.smooth=true;given.push(Item::Smooth);},
             "--lang"=>{options.lang=match args.next().as_deref(){Some("en")=>Lang::En,Some("es")=>Lang::Es,_=>return Err("--lang: use en or es".into())};given.push(Item::Lang);},
-            "--help"|"-h"=>{println!("taskmon [--ascii] [--lang en|es] [--smooth] [--plain | --once | --samples 1..300] [--interval-ms 500..5000]\nNo arguments: animated panel. Q, Esc or Ctrl+C to quit.\n--ascii: draw with ASCII characters only.\n--smooth: always 30 frames per second. Uses about twice the CPU.\n--lang: panel language. Press L to switch it.\n--plain: continuous text, no panel. Also used when the output is redirected.\n\nPress S in the panel for the settings. They are saved in taskmon.ini, next to the program;\nthese options win over that file and are not saved.\n\nCopyright (C) 2026 Exequiel Gualtieri. License AGPL-3.0-only. No warranty.");return Ok(())},
+            "--help"|"-h"=>{println!("taskmon [--ascii] [--lang en|es] [--smooth] [--plain | --once | --samples 1..300] [--interval-ms 500..5000]\nNo arguments: animated panel. Q, Esc or Ctrl+C to quit.\n--ascii: draw with ASCII characters only.\n--smooth: always 30 frames per second. Uses about twice the CPU.\n--lang: panel language. Change it in Settings (S).\n--plain: continuous text, no panel. Also used when the output is redirected.\n\nPress S in the panel for the settings. They are saved in taskmon.ini, next to the program;\nthese options win over that file and are not saved.\n\nCopyright (C) 2026 Exequiel Gualtieri. License AGPL-3.0-only. No warranty.");return Ok(())},
             _=>return Err(format!("Unknown option: {}",model::clean_name(&a))),
         }
     }
@@ -70,10 +70,10 @@ fn run()->Result<(),String>{
         while !halt.load(Ordering::Acquire){
             let t=Instant::now();
             // Hidden: nothing is read, and the counters are closed.
-            if !now.gpu.load(Ordering::Relaxed){source=None;thread::sleep(Duration::from_millis(200));continue}
+            if !now.gpu.load(Ordering::Acquire){source=None;if let Ok(mut slot)=writer.lock(){*slot=None;}thread::sleep(Duration::from_millis(200));continue}
             if source.is_none(){source=gpu::Gpu::open();}
             let sample=source.as_mut().and_then(gpu::Gpu::read);
-            if let Ok(mut slot)=writer.lock(){*slot=Some(sample);}
+            if now.gpu.load(Ordering::Acquire){if let Ok(mut slot)=writer.lock(){*slot=Some(sample);}}
             if source.is_none(){return}
             thread::sleep(GPU_PERIOD.saturating_sub(t.elapsed()).max(Duration::from_millis(100)));
         }
@@ -170,7 +170,7 @@ fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<
         if !changes.is_empty(){
             for item in changes{store.settings.copy(item,&app.settings);}
             store.pending=Some(now);
-            live.gpu.store(app.settings.gpu,Ordering::Relaxed);
+            if live.gpu.swap(app.settings.gpu,Ordering::AcqRel)!=app.settings.gpu {if let Ok(mut slot)=card.lock(){*slot=None;}}
             if live.interval.swap(app.settings.interval,Ordering::Relaxed)!=app.settings.interval{worker.thread().unpark();}
         }
         // Waits a moment, so going through several values writes the file once.

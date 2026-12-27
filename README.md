@@ -36,13 +36,15 @@ cargo build --release
 | `C` `G` `M` `P` `N`, or click a header | Sort by CPU, GPU, RAM, PID or name. Repeat to reverse |
 | `D` | Switch between fine dots and blocks |
 | `+` `-` | Show less or more time in the graphs |
-| `S` | Settings, next to the list. Arrows or clicks change them. `Esc` closes them |
+| `S` | Side settings drawer (full-screen in narrow windows). Arrows or clicks; `S` or `Esc` closes it |
+| `V` | Switch between the simple CPU/RAM view and the full GPU view; stops GPU sampling when disabled |
 | `Space` | Pause |
 | `A` | ASCII only |
-| `L` | English or Spanish |
 | `Q` `Esc` `Ctrl+C` | Quit |
 
 ### Settings
+
+The Windows color theme uses light blue for CPU, dark blue for RAM and purple for GPU.
 Language, colors (night, amber, light or high contrast), graph mode, time shown, motion, reading interval and GPU. Changes show at once and are saved in `taskmon.ini`, next to `taskmon.exe`. The program creates that file with the default values the first time it opens; you can also edit it by hand or delete it to start over. If the folder is read-only, the settings work but are not kept.
 
 These options win over the file and are not saved:

@@ -3,7 +3,7 @@
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Lang { En, Es }
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Colors { Night, Amber, Light, Contrast }
+pub enum Colors { Night, Amber, Light, Contrast, Windows }
 /// Auto: braille if the font has it, blocks otherwise.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Drawing { Auto, Braille, Blocks, Ascii }
@@ -13,7 +13,7 @@ pub enum Item { Lang, Colors, Drawing, GraphTime, Smooth, Interval, Gpu }
 pub const ITEMS: [Item; 7] = [Item::Lang, Item::Colors, Item::Drawing, Item::GraphTime, Item::Smooth, Item::Interval, Item::Gpu];
 
 const LANGS: [(Lang, &str); 2] = [(Lang::En, "en"), (Lang::Es, "es")];
-const COLORS: [(Colors, &str); 4] = [(Colors::Night, "night"), (Colors::Amber, "amber"), (Colors::Light, "light"), (Colors::Contrast, "contrast")];
+const COLORS: [(Colors, &str); 5] = [(Colors::Night, "night"), (Colors::Amber, "amber"), (Colors::Light, "light"), (Colors::Contrast, "contrast"), (Colors::Windows, "windows")];
 const DRAWINGS: [(Drawing, &str); 4] = [(Drawing::Auto, "auto"), (Drawing::Braille, "braille"), (Drawing::Blocks, "blocks"), (Drawing::Ascii, "ascii")];
 const SWITCH: [(bool, &str); 2] = [(true, "yes"), (false, "no")];
 const INTERVALS: [u64; 4] = [500, 1000, 2000, 5000];
@@ -72,12 +72,12 @@ impl Settings {
             "# Changes made here apply the next time it starts. Delete this file to go back to the defaults.".into(),
             String::new(),
             "# en, es".into(), format!("language = {}", name(&LANGS, self.lang)),
-            "# night, amber, light, contrast".into(), format!("colors = {}", name(&COLORS, self.colors)),
+            "# night, amber, light, contrast, windows".into(), format!("colors = {}", name(&COLORS, self.colors)),
             "# auto, braille, blocks, ascii".into(), format!("graphs = {}", name(&DRAWINGS, self.drawing)),
             "# Time shown in the graphs: 1 (least) to 4 (most)".into(), format!("graph_time = {}", self.graph_time),
             "# Always 30 frames per second, at about twice the CPU cost: yes, no".into(), format!("smooth = {}", name(&SWITCH, self.smooth)),
             "# Time between readings of the process list: 500 to 5000".into(), format!("interval_ms = {}", self.interval),
-            "# Show the graphics card: yes, no".into(), format!("gpu = {}", name(&SWITCH, self.gpu)),
+            "# Monitor the graphics card (disable collection and display): yes, no".into(), format!("gpu = {}", name(&SWITCH, self.gpu)),
         ];
         lines.join("\r\n") + "\r\n"
     }
@@ -122,6 +122,13 @@ mod tests {
             let mut back = s; back.step(item, false); assert_eq!(back, before, "{item:?}");
             let mut copy = before; copy.copy(item, &s); assert_eq!(copy, s);
         }
+    }
+    #[test] fn windows_theme_roundtrips_and_cycles() {
+        let mut s = Settings::parse("colors = windows");
+        assert_eq!(s.colors, Colors::Windows);
+        assert_eq!(Settings::parse(&s.text()), s);
+        s.step(Item::Colors, true); assert_eq!(s.colors, Colors::Night);
+        s.step(Item::Colors, false); assert_eq!(s.colors, Colors::Windows);
     }
     #[test] fn bad_values_keep_the_default() {
         let s = Settings::parse("\u{feff}LANGUAGE = ES \n# gpu = no\ngraph_time = 9\ninterval_ms=20\ncolors = pink\nnoise\nsmooth = yes\nother = 1");

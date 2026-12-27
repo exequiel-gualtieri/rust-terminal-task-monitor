@@ -52,17 +52,15 @@
       <h2 id="probar" class="visually-hidden">Pruébalo aquí</h2>
       <div id="panel" class="panel" tabindex="0" role="application" aria-label="Panel de demostración" aria-describedby="panel-ayuda">
         <canvas id="pantalla" aria-hidden="true"></canvas>
-        <noscript><img src="/demo.png" alt="El panel: gráficas de CPU, GPU y RAM sobre una lista de procesos con barras de color" width="990" height="540"></noscript>
+        <noscript><img src="/demo.png" alt="El panel: gráficas de CPU y RAM sobre una lista de procesos con barras de color" width="990" height="540"></noscript>
       </div>
       <div class="controls" id="controles" hidden>
         <button type="button" class="button" data-burst>Abrir compiler.exe</button>
         <div class="keys" role="group" aria-label="Teclas del panel">
           <button type="button" data-key="c"><kbd>C</kbd> CPU</button>
-          <button type="button" data-key="g"><kbd>G</kbd> GPU</button>
           <button type="button" data-key="m"><kbd>M</kbd> RAM</button>
           <button type="button" data-key="n"><kbd>N</kbd> Nombre</button>
-          <button type="button" data-key="d"><kbd>D</kbd> Detalle</button>
-          <button type="button" data-key="s"><kbd>S</kbd> Ajustes</button>
+          <button type="button" data-key="g"><kbd>G</kbd> Detalle</button>
           <button type="button" data-key="a"><kbd>A</kbd> ASCII</button>
           <button type="button" data-key="+" aria-label="Más, acercar el tiempo"><kbd>+</kbd></button>
           <button type="button" data-key="-" aria-label="Menos, alejar el tiempo"><kbd>-</kbd></button>
@@ -100,7 +98,7 @@
     <dl>
       <div><dt>No cierra procesos</dt><dd>Ni los pausa ni los cambia. No puedes romper nada por pulsar una tecla.</dd></div>
       <div><dt>No pide permisos de administrador</dt><dd>Lee lo mismo que cualquier usuario puede consultar en Windows.</dd></div>
-      <div><dt>No se conecta a nada</dt><dd>Sin red y sin telemetría. El único archivo que escribe es <code>taskmon.ini</code>, con tus ajustes.</dd></div>
+      <div><dt>No se conecta a nada</dt><dd>Sin red, sin telemetría y sin archivos guardados en el disco.</dd></div>
       <div><dt>No trae dependencias</dt><dd>Rust y las funciones de Windows. Todo el código está en el repositorio y puedes leerlo.</dd></div>
     </dl>
   </section>
@@ -115,7 +113,7 @@
           <tr><th scope="row">Administrador de tareas</th><td>230 MB <meter min="0" max="230" value="230">230 MB</meter></td><td>8,6 a 9,5 % <meter min="0" max="9.5" value="9.05">9 %</meter></td></tr>
         </tbody>
       </table>
-      <p class="note">Medido en un solo PC con los dos abiertos a la vez, en la consola clásica y sin contar el trabajo de la GPU. El Administrador de tareas hace muchas más cosas, y el resultado cambia de un equipo a otro. Son cifras de la versión 0.1.0, que no leía la GPU. Mira <a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/blob/main/docs/benchmarks.md" hreflang="en">todos los resultados</a>, también los que gana el Administrador de tareas.</p>
+      <p class="note">Medido en un solo PC con los dos abiertos a la vez, en la consola clásica y sin contar la GPU. El Administrador de tareas hace muchas más cosas, y el resultado cambia de un equipo a otro. Mira <a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/blob/main/docs/benchmarks.md" hreflang="en">todos los resultados</a>, también los que gana el Administrador de tareas.</p>
     </div>
   </section>
 

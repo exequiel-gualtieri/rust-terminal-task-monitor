@@ -183,8 +183,12 @@ fn keys_mouse_resize_settings_and_ctrl_c() {
     s.wait("the change is saved", |_| saved("colors = amber"));
     s.key(0x1b, 0x1b, 0);
     s.wait("Esc closes the settings", |r| r.iter().all(|r| !r.contains("SETTINGS")));
-    s.key(0x4c, b'l'.into(), 0);
-    s.wait("L switches the language", |r| r.iter().any(|r| r.contains("PROCESO (")));
+    s.key(0x53, b's'.into(), 0);
+    s.wait("settings reopened", |r| r.iter().any(|r| r.contains("SETTINGS")));
+    s.key(0x27, 0, 0x100); // right: first row is Language
+    s.wait("settings switch the language", |r| r.iter().any(|r| r.contains("AJUSTES")));
+    s.key(0x1b, 0x1b, 0);
+    s.wait("Spanish panel", |r| r.iter().any(|r| r.contains("PROCESO (")));
     s.key(0x43, 3, 8);
     s.assert_clean_exit("Ctrl+C as a key");
     drop(s);

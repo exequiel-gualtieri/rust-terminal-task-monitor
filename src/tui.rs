@@ -65,6 +65,11 @@ fn ramp(r: &[Rgb; 3], t: f64) -> Rgb {
 struct Cell { ch: char, fg: Rgb, bg: Rgb }
 
 /// Grid of cells. Only those that change between frames are sent to the terminal.
+/// Rows sent in one frame. The console joins all the changes of a frame in one rectangle and
+/// repaints everything inside, so sending graphs and list apart avoids repainting the whole window.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Part { All, Above(usize), Below(usize) }
+
 pub struct Canvas { pub width: usize, pub height: usize, theme: &'static Theme, cells: Vec<Cell>, sent: Vec<Cell> }
 impl Canvas {
     pub fn new(width: usize, height: usize) -> Self {
@@ -96,30 +101,59 @@ impl Canvas {
         let n = s.chars().count().min(max);
         self.text(right.saturating_sub(n), y, n, s, fg);
     }
-    pub fn flush(&mut self, out: &mut String) {
+    #[allow(dead_code)] // for the demos, which always send everything
+    pub fn flush(&mut self, out: &mut String) { self.flush_part(out, Part::All); }
+    /// Writes only the changes above or below a row. The rest waits for a later call.
+    pub fn flush_part(&mut self, out: &mut String, part: Part) {
         out.clear();
         let full = self.sent.len() != self.cells.len();
         let (mut colors, mut cursor) = (None, None);
-        for (i, cell) in self.cells.iter().enumerate() {
-            if !full && self.sent[i] == *cell { continue; }
-            let (x, y) = (i % self.width, i / self.width);
-            if out.is_empty() { out.push_str("\x1b[?2026h"); } // atomic frame where supported
-            if cursor != Some((x, y)) { let _ = write!(out, "\x1b[{};{}H", y + 1, x + 1); }
-            if colors != Some((cell.fg, cell.bg)) {
-                let (f, b) = (cell.fg, cell.bg);
-                let _ = write!(out, "\x1b[38;2;{};{};{};48;2;{};{};{}m", f.0, f.1, f.2, b.0, b.1, b.2);
-                colors = Some((f, b));
+        let split = |y: usize| (y * self.width).min(self.cells.len());
+        let range = match part {
+            Part::Above(y) if !full => 0..split(y),
+            Part::Below(y) if !full => split(y)..self.cells.len(),
+            _ => 0..self.cells.len(),
+        };
+        for (i, cell) in self.cells.iter().enumerate().take(range.end).skip(range.start) {
+            if !full {
+                let old=self.sent[i];
+                // Foreground on a blank cell is invisible; do not send a redundant repaint.
+                if old.ch==cell.ch&&old.bg==cell.bg&&(cell.ch==' '||old.fg==cell.fg){continue}
+            }
+            let (x,y)=(i%self.width,i/self.width);
+            if out.is_empty(){out.push_str("\x1b[?2026h");}
+            if cursor!=Some((x,y)){
+                #[cfg(windows)]
+                if let Some((cx,cy))=cursor.filter(|(cx,cy)|*cy==y&&*cx<x&&*cx<self.width){
+                    let _=cy;let _=write!(out,"\x1b[{}C",x-cx);
+                }else{let _=write!(out,"\x1b[{};{}H",y+1,x+1);}
+                #[cfg(not(windows))]
+                {let _=write!(out,"\x1b[{};{}H",y+1,x+1);}
+            }
+            let (f,b)=(if cell.ch==' ' {colors.map_or(cell.fg,|(f,_)|f)}else{cell.fg},cell.bg);
+            if colors!=Some((f,b)){
+                // Native terminals accept separate SGR attributes. The web canvas
+                // retains the combined sequence expected by its tiny ANSI reader.
+                #[cfg(windows)]
+                match colors{
+                    Some((of,ob)) if of==f&&ob!=b=>{let _=write!(out,"\x1b[48;2;{};{};{}m",b.0,b.1,b.2);}
+                    Some((of,ob)) if ob==b&&of!=f=>{let _=write!(out,"\x1b[38;2;{};{};{}m",f.0,f.1,f.2);}
+                    _=>{let _=write!(out,"\x1b[38;2;{};{};{};48;2;{};{};{}m",f.0,f.1,f.2,b.0,b.1,b.2);}
+                }
+                #[cfg(not(windows))]
+                {let _=write!(out,"\x1b[38;2;{};{};{};48;2;{};{};{}m",f.0,f.1,f.2,b.0,b.1,b.2);}
+                colors=Some((f,b));
             }
             out.push(cell.ch);
             cursor = Some((x + 1, y));
         }
         if !out.is_empty() { out.push_str("\x1b[?2026l"); }
-        self.sent.clone_from(&self.cells);
+        if full { self.sent.clone_from(&self.cells); } else { self.sent[range.clone()].copy_from_slice(&self.cells[range]); }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Input { Up, Down, PageUp, PageDown, Home, End, Left, Right, Enter, Char(char), Wheel(i32), Click(usize, usize), Escape, Quit }
+pub enum Input { Up, Down, PageUp, PageDown, Home, End, Left, Right, Enter, Delete, Char(char), Wheel(i32), Click(usize, usize), Escape, Quit }
 
 /// Fine: braille, 2x4 dots per cell. Blocks: 1x2 pixels with blended color. Ascii: plain characters.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -143,9 +177,22 @@ pub enum ModuleStatus { Available, Downloading { received: u64, total: Option<u6
 pub struct ModuleView { pub status: ModuleStatus, pub rate: Option<(u64,u64)> }
 impl ModuleView { pub fn new(status: ModuleStatus) -> Self { Self { status, rate: None } } }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum DrawerRow { Setting(Item), Monitor(ModuleKind), Spacer, Header, Package(ModuleKind), CatalogInfo, NewModule(usize), Catalog }
+impl DrawerRow { fn selectable(self)->bool{!matches!(self,Self::Spacer|Self::Header|Self::CatalogInfo|Self::NewModule(_))} }
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub enum CatalogView { Idle, Checking, Ready{verified:usize,updates:[bool;2],new_kinds:Vec<String>}, Failed }
+
+#[derive(Clone,Debug)]
+pub struct CpuDetailView {
+    pub name:String, pub logical:usize, pub physical:Option<usize>,pub sockets:Option<usize>,
+    pub base_mhz:Option<u32>,pub current_mhz:Option<u32>,pub uptime_secs:u64,
+    pub usages:Vec<Option<f64>>,pub threads:Option<u64>,pub handles:Option<u64>,
+    pub l1_kb:Option<u64>,pub l2_kb:Option<u64>,pub l3_kb:Option<u64>,
+}
 /// Position of each area in the last frame, to translate clicks.
 #[derive(Default, Clone, Copy)]
-struct Layout { list_y: usize, list_h: usize, pid_x: usize, cpu_x: usize, gpu_x: usize, ram_x: usize, list_w: usize, set: Rows, settings_toggle: Option<(usize, usize, usize)> }
+struct Layout { list_y: usize, list_h: usize, pid_x: usize, cpu_x: usize, gpu_x: usize, ram_x: usize, list_w: usize, set: Rows, settings_toggle: Option<(usize, usize, usize)>, cpu_graph:Option<(usize,usize,usize,usize)> }
 /// Settings rows: `first` is the one at `y`, and each takes `step` lines. Values start at `value_x`.
 #[derive(Default, Clone, Copy)]
 struct Rows { x: usize, y: usize, value_x: usize, step: usize, first: usize, count: usize }
@@ -187,6 +234,8 @@ pub struct App {
     modules: Option<[ModuleView; 2]>,
     module_request: Option<ModuleKind>,
     module_remove_request: Option<ModuleKind>,
+    catalog_view:CatalogView,catalog_request:bool,
+    cpu_detail_enabled:bool, cpu_detail_open:bool, cpu_detail:Option<CpuDetailView>, cpu_histories:Vec<VecDeque<(Instant,f64)>>, cpu_page:usize,
 }
 impl App {
     /// `fine`: the terminal can draw braille.
@@ -195,7 +244,7 @@ impl App {
             target_cpu: 0.0, target_gpu: 0.0, target_ram: 0.0, shown_cpu: 0.0, shown_gpu: 0.0, shown_ram: 0.0, cpu_ceiling: 20.0, gpu_ceiling: 20.0, memory: None, sequence: 0, sample_ms: 0.0, partial: 0, truncated: false, incomplete: false,
             last_sample: None, sort: Sort::Cpu, descending: true, selected: None, top: 0, shown_top: 0.0,
             last_scroll: None, paused: None, graph_clock: None,
-            settings, changes: Vec::new(), storage: Storage::None, editing: None, fine, epoch: None, stopped: false, layout: Layout::default(), last_tick: None, modules: None, module_request: None, module_remove_request: None }
+            settings, changes: Vec::new(), storage: Storage::None, editing: None, fine, epoch: None, stopped: false, layout: Layout::default(), last_tick: None, modules: None, module_request: None, module_remove_request: None,catalog_view:CatalogView::Idle,catalog_request:false, cpu_detail_enabled:false,cpu_detail_open:false,cpu_detail:None,cpu_histories:Vec::new(),cpu_page:0 }
     }
 
     pub fn ingest(&mut self, s: Snapshot, now: Instant) {
@@ -259,27 +308,96 @@ impl App {
     }
     fn has_gpu(&self) -> bool { self.settings.gpu && self.card != Gpu::Missing }
     pub fn take_changes(&mut self) -> Vec<Item> { std::mem::take(&mut self.changes) }
-    pub fn set_module_views(&mut self, views: [ModuleView; 2]) { self.modules = Some(views); }
+    pub fn set_module_views(&mut self, views: [ModuleView; 2]) {
+        if self.modules==Some(views){return}
+        let old=self.editing.and_then(|i|self.drawer_rows().get(i).copied());
+        self.modules=Some(views);
+        if let Some(old)=old{
+            let rows=self.drawer_rows();
+            self.editing=rows.iter().position(|row|*row==old).or_else(||match old{
+                DrawerRow::Monitor(k)|DrawerRow::Package(k)=>rows.iter().position(|r|matches!(r,DrawerRow::Monitor(v)|DrawerRow::Package(v) if *v==k)),
+                _=>None,
+            }).or(Some(0));
+        }
+    }
+    pub fn enable_cpu_detail(&mut self){self.cpu_detail_enabled=true;}
+    pub fn cpu_detail_open(&self)->bool{self.cpu_detail_enabled&&self.cpu_detail_open}
+    pub fn is_paused(&self)->bool{self.paused.is_some()}
+    fn toggle_pause(&mut self,now:Instant){
+        match self.paused.take(){
+            Some(since)=>{
+                let gap=now.saturating_duration_since(since);
+                for (t,_) in self.cpu.iter_mut().chain(self.gpu.iter_mut()).chain(self.ram.iter_mut()){*t+=gap;}
+                for history in &mut self.cpu_histories{for (t,_) in history{*t+=gap;}}
+            }
+            None=>self.paused=Some(now)
+        }
+    }
+    fn toggle_cpu_detail(&mut self){
+        if !self.cpu_detail_enabled{return}
+        self.cpu_detail_open=!self.cpu_detail_open;self.cpu_detail=None;self.cpu_histories.clear();self.cpu_page=0;
+        self.editing=None;self.layout=Layout::default();
+    }
+    pub fn ingest_cpu_detail(&mut self,detail:CpuDetailView,now:Instant){
+        if !self.cpu_detail_open()||self.is_paused(){return}
+        self.cpu_histories.resize_with(detail.usages.len().min(256),VecDeque::new);
+        for (history,value) in self.cpu_histories.iter_mut().zip(&detail.usages){
+            if let Some(v)=value.filter(|v|v.is_finite()){history.push_back((now,v.clamp(0.0,100.0)));}
+            while history.len()>61 {history.pop_front();}
+        }
+        self.cpu_detail=Some(detail);
+    }
     pub fn take_module_request(&mut self) -> Option<ModuleKind> { self.module_request.take() }
     pub fn take_module_remove_request(&mut self) -> Option<ModuleKind> { self.module_remove_request.take() }
+    pub fn set_catalog_view(&mut self,view:CatalogView){
+        if view==self.catalog_view{return}
+        let selected=self.editing.and_then(|i|self.drawer_rows().get(i).copied());
+        self.catalog_view=view;
+        if let Some(selected)=selected{self.editing=self.drawer_rows().iter().position(|row|*row==selected).or(Some(0));}
+    }
+    pub fn take_catalog_request(&mut self)->bool{std::mem::take(&mut self.catalog_request)}
+
     pub fn set_module_active(&mut self, kind: ModuleKind, active: bool) {
         if self.settings.module_active(kind) != active { self.settings.set_module(kind, active); self.changed(kind.item()); }
     }
-    fn settings_count(&self) -> usize { ITEMS.len() + if self.modules.is_some() { 5 } else { 0 } }
-    fn move_setting(&mut self, forward: bool) {
-        let count = self.settings_count();
-        self.editing = self.editing.map(|i| {
-            let mut j = if forward { (i + 1).min(count - 1) } else { i.saturating_sub(1) };
-            if self.modules.is_some() && j == ITEMS.len() { j = if forward { j+1 } else { j-1 }; }
-            j
+    fn drawer_rows(&self)->Vec<DrawerRow>{
+        let mut rows:Vec<_>=ITEMS.iter().copied().map(DrawerRow::Setting).collect();
+        if let Some(modules)=self.modules{
+            for kind in ModuleKind::ALL{
+                if matches!(modules[kind.index()].status,ModuleStatus::Installed|ModuleStatus::Active){rows.push(DrawerRow::Monitor(kind));}
+            }
+            rows.push(DrawerRow::Spacer);rows.push(DrawerRow::Header);
+            for kind in ModuleKind::ALL{if !matches!(modules[kind.index()].status,ModuleStatus::Installed|ModuleStatus::Active){rows.push(DrawerRow::Package(kind));}}
+            if let CatalogView::Ready{new_kinds,..}=&self.catalog_view{
+                for i in 0..new_kinds.len().min(12){rows.push(DrawerRow::NewModule(i));}
+                rows.push(DrawerRow::CatalogInfo);
+            }
+            rows.push(DrawerRow::Catalog);
+        }
+        rows
+    }
+    fn move_setting(&mut self, forward:bool){
+        let rows=self.drawer_rows();
+        self.editing=self.editing.map(|i|{
+            if forward{((i+1)..rows.len()).find(|&j|rows[j].selectable()).unwrap_or(i)}
+            else{(0..i).rev().find(|&j|rows[j].selectable()).unwrap_or(i)}
         });
     }
-    fn activate_setting(&mut self, i: usize, forward: bool) {
-        if let Some(&item) = ITEMS.get(i) { self.change(item, forward); }
-        else if let Some(kind) = i.checked_sub(ITEMS.len()+1).and_then(|i|ModuleKind::ALL.get(i).copied()) {
-            if self.modules.is_some_and(|m| matches!(m[kind.index()].status, ModuleStatus::Available | ModuleStatus::Installed | ModuleStatus::Active | ModuleStatus::Failed)) { self.module_request=Some(kind); }
-        } else if let Some(kind)=i.checked_sub(ITEMS.len()+3).and_then(|i|ModuleKind::ALL.get(i).copied()) {
-            if self.modules.is_some_and(|m| matches!(m[kind.index()].status, ModuleStatus::Installed|ModuleStatus::Active|ModuleStatus::Invalid|ModuleStatus::Failed)){self.module_remove_request=Some(kind);}
+    fn activate_setting(&mut self,i:usize,forward:bool){
+        match self.drawer_rows().get(i).copied(){
+            Some(DrawerRow::Setting(item))=>self.change(item,forward),
+            Some(DrawerRow::Monitor(kind))=>self.module_request=Some(kind),
+            Some(DrawerRow::Catalog)=>if self.catalog_view!=CatalogView::Checking{self.catalog_request=true},
+            Some(DrawerRow::Package(kind))=>if let Some(m)=self.modules{ match m[kind.index()].status{
+                ModuleStatus::Available|ModuleStatus::Failed=>self.module_request=Some(kind),
+                ModuleStatus::Invalid=>self.module_remove_request=Some(kind),_=>{}
+            }},
+            _=>{}
+        }
+    }
+    fn remove_setting(&mut self,i:usize){
+        if let Some(DrawerRow::Monitor(kind)|DrawerRow::Package(kind))=self.drawer_rows().get(i).copied(){
+            if self.modules.is_some_and(|m|matches!(m[kind.index()].status,ModuleStatus::Installed|ModuleStatus::Active|ModuleStatus::Invalid|ModuleStatus::Failed)){self.module_remove_request=Some(kind);}
         }
     }
     fn changed(&mut self, item: Item) {
@@ -343,12 +461,29 @@ impl App {
 
     /// Returns false when it is time to quit.
     pub fn handle(&mut self, input: Input, now: Instant) -> bool {
+        if self.cpu_detail_open(){
+            match input{
+                Input::Quit|Input::Char('q'|'Q')=>return false,
+                Input::Escape|Input::Char('i'|'I')|Input::Click(0..=17,0)=>self.toggle_cpu_detail(),
+                Input::Char('s'|'S')=>{self.toggle_cpu_detail();self.editing=Some(0);},
+                Input::Char(' ')=>self.toggle_pause(now),
+                Input::Down|Input::PageDown|Input::Right=>self.cpu_page=self.cpu_page.saturating_add(1),
+                Input::Up|Input::PageUp|Input::Left=>self.cpu_page=self.cpu_page.saturating_sub(1),
+                Input::Wheel(n)=>self.cpu_page=self.cpu_page.saturating_add_signed(n as isize),
+                _=>{}
+            }
+            return true
+        }
         let page = self.layout.list_h.max(1) as isize;
         let choosing = self.editing.is_some() && matches!(input, Input::Up | Input::Down);
         let moves = !choosing && matches!(input, Input::Up | Input::Down | Input::PageUp | Input::PageDown | Input::Home | Input::End | Input::Wheel(_));
         match input {
             Input::Quit | Input::Char('q' | 'Q') => return false,
             Input::Escape => { if self.editing.is_none() { return false; } self.editing = None; }
+            Input::Char('i' | 'I') if self.editing.is_none()=>self.toggle_cpu_detail(),
+            Input::Delete | Input::Char('x' | 'X') if self.editing.is_some()=>self.remove_setting(self.editing.unwrap()),
+            Input::Delete=>{},
+            Input::Char(' ') if self.editing.is_some()=>self.activate_setting(self.editing.unwrap(),true),
             Input::Char('s' | 'S') => self.editing = if self.editing.is_none() { Some(0) } else { None },
             Input::Up if self.editing.is_some() => self.move_setting(false),
             Input::Down if self.editing.is_some() => self.move_setting(true),
@@ -370,14 +505,7 @@ impl App {
             Input::Char('d' | 'D') => { self.settings.drawing = if self.style() == Style::Fine { Drawing::Blocks } else { Drawing::Braille }; self.changed(Item::Drawing); }
             Input::Char('+') => if self.settings.graph_time > 1 { self.change(Item::GraphTime, false); },
             Input::Char('-') => if self.settings.graph_time < GRAPH_TIMES { self.change(Item::GraphTime, true); },
-            Input::Char(' ') => match self.paused.take() {
-                Some(since) => {
-                    // History moves forward by the length of the pause: no gap, no jump.
-                    let gap = now.saturating_duration_since(since);
-                    for (t, _) in self.cpu.iter_mut().chain(self.gpu.iter_mut()).chain(self.ram.iter_mut()) { *t += gap; }
-                }
-                None => self.paused = Some(now),
-            },
+            Input::Char(' ') => self.toggle_pause(now),
             Input::Char(_) => {}
             Input::Click(x, y) => {
                 let l = self.layout;
@@ -389,14 +517,17 @@ impl App {
                 if self.editing.is_some() && x >= l.set.x {
                     if y >= l.set.y && row < l.set.count {
                         let i = l.set.first + row;
-                        if self.modules.is_none() || i != ITEMS.len() {
-                            self.editing = Some(i);
-                            // The left arrow goes back; the rest of the value goes forward.
-                            if x >= l.set.value_x { self.activate_setting(i, x > l.set.value_x + 1); }
+                        if self.drawer_rows().get(i).is_some_and(|r|r.selectable()){
+                            self.editing=Some(i);
+                            if matches!(self.drawer_rows().get(i),Some(DrawerRow::Catalog)) || x>=l.set.value_x {
+                                if matches!(self.drawer_rows().get(i),Some(DrawerRow::Monitor(_)))&&(l.set.value_x+15..l.set.value_x+23).contains(&x) {self.remove_setting(i);}
+                                else{self.activate_setting(i,x>l.set.value_x+1);}
+                            }
                         }
                     }
                     return true;
                 }
+                if self.editing.is_none()&&self.cpu_detail_enabled&&l.cpu_graph.is_some_and(|(gx,gy,gw,gh)|(gx..gx+gw).contains(&x)&&(gy..gy+gh).contains(&y)){self.toggle_cpu_detail();return true}
                 if l.list_h == 0 || x >= l.list_w { return true; }
                 if y + 1 == l.list_y {
                     self.set_sort(if x < l.pid_x { Sort::Name } else if x < l.cpu_x { Sort::Pid } else if x < l.gpu_x { Sort::Cpu } else if x < l.ram_x { Sort::Gpu } else { Sort::Ram });
@@ -412,6 +543,7 @@ impl App {
     fn tick(&mut self, now: Instant) {
         let dt = self.last_tick.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f64()).min(0.25);
         self.last_tick = Some(now);
+        if self.is_paused(){return}
         let ease = |shown: &mut f64, target: f64, speed: f64| {
             *shown += (target - *shown) * (1.0 - (-dt * speed).exp());
         };
@@ -428,6 +560,14 @@ impl App {
         if (self.shown_top - self.top as f64).abs() < 0.3 { self.shown_top = self.top as f64; }
     }
 
+    /// Part of frame `n` to send at rest: two of graphs for each one of the list.
+    pub fn part(&self, n: u64, height: usize) -> Part {
+        // The settings drawer and the CPU view cross both areas.
+        if self.editing.is_some() || self.cpu_detail_open() || self.is_paused() { return Part::All; }
+        let y = panel_height(height) + 1;
+        if n % 3 == 2 { Part::Below(y) } else { Part::Above(y) }
+    }
+
     pub fn draw(&mut self, c: &mut Canvas, now: Instant) {
         self.tick(now);
         c.theme = theme(self.settings.colors);
@@ -439,8 +579,9 @@ impl App {
             c.text(0, 0, w, &format!("{} ({MIN_WIDTH}x{MIN_HEIGHT})", self.tr("Enlarge the window", "Agranda la ventana")), th.text);
             return;
         }
+        if self.cpu_detail_open(){self.draw_cpu_detail(c);return}
         self.draw_title(c, now);
-        let panel_h = if h >= 18 { (h * 2 / 5).clamp(6, 20) } else { 3 };
+        let panel_h = panel_height(h);
         let has_gpu = self.has_gpu();
         let panels = if has_gpu { 3 } else { 2 };
         // Reserve the entire right-hand column, not just the process table.
@@ -458,8 +599,10 @@ impl App {
         let seconds = width as f64 * 2.0 * dot;
         // The scale follows the highest visible peak.
         let ceiling = |shown: &mut f64, history: &VecDeque<(Instant, f64)>, delay: f64| {
-            let target = (visible_peak(history, clock, delay + seconds) * 1.25).clamp(10.0, 100.0);
-            *shown += (target - *shown) * 0.08;
+            let target=((visible_peak(history,clock,delay+seconds)*1.25/5.0).ceil()*5.0).clamp(10.0,100.0);
+            // Hysteresis keeps the chart scale stable and avoids repainting the entire graph
+            // for an invisible fractional change. Never leave a new peak outside the scale.
+            if target>*shown || target<*shown*0.75{*shown=target;}
         };
         ceiling(&mut self.cpu_ceiling, &self.cpu, GRAPH_DELAY);
         if has_gpu { ceiling(&mut self.gpu_ceiling, &self.gpu, self.gpu_delay); }
@@ -496,17 +639,18 @@ impl App {
                 }
             }
             self.draw_table(c, now, table_y, monitor_w);
+            let (x,pw)=place(0);self.layout.cpu_graph=Some((x,1,pw,panel_h));
         } else { self.layout = Layout::default(); }
         if let Some(i) = self.editing { self.draw_settings(c, i, monitor_w, 1, settings_w, (width - 4) as f64 * 2.0 * dot); }
         let ascii = self.style() == Style::Ascii;
         let arrows = if ascii { self.tr("Arrows", "Flechas") } else { "↑↓" };
         let keys = if self.editing.is_some() {
-            vec![("S", self.tr("close", "cerrar")), (arrows, if ascii { self.tr("choose and change", "elegir y cambiar") } else { self.tr("choose", "elegir") }), ("←→", if ascii { "" } else { self.tr("change", "cambiar") }),
+            vec![("S", self.tr("close", "cerrar")), (arrows, if ascii { self.tr("choose and change", "elegir y cambiar") } else { self.tr("choose", "elegir") }),("X/Del",if self.modules.is_some(){self.tr("remove","quitar")}else{""}), ("←→", if ascii { "" } else { self.tr("change", "cambiar") }),
                 ("Q", self.tr("quit", "salir"))]
         } else {
             vec![("S", self.tr("settings", "ajustes")), ("V", if self.settings.gpu { self.tr("simple view", "vista simple") } else { self.tr("full view", "vista completa") }), (arrows, self.tr("move", "mover")), ("C", "CPU"), ("G", if has_gpu { "GPU" } else { "" }), ("M", "RAM"),
             ("P", "PID"), ("N", self.tr("name", "nombre")), ("Q", self.tr("quit", "salir")), ("D", self.tr("detail", "detalle")),
-            ("+/-", self.tr("time", "tiempo")), (self.tr("Space", "Espacio"), self.tr("pause", "pausa")), ("A", "ASCII")]
+            ("I", if self.cpu_detail_enabled {self.tr("CPU view","vista CPU")}else{""}), ("+/-", self.tr("time", "tiempo")), (self.tr("Space", "Espacio"), self.tr("pause", "pausa")), ("A", "ASCII")]
         };
         let mut x = 1;
         for (key, what) in keys.into_iter().filter(|k| !k.1.is_empty()) {
@@ -519,6 +663,60 @@ impl App {
         }
     }
 
+    fn draw_cpu_detail(&mut self,c:&mut Canvas){
+        let (w,h)=(c.width,c.height);let th=c.theme;
+        self.layout=Layout::default();
+        c.fill(0,0,w,1,th.panel);
+        c.text(1,0,16,self.tr("< General","< General"),th.accent);
+        c.text(18,0,w.saturating_sub(18),if self.is_paused(){self.tr("CPU | DETAIL | PAUSED","CPU | DETALLE | PAUSA")}else{self.tr("CPU | DETAIL","CPU | DETALLE")},th.text);
+        let Some(info)=self.cpu_detail.as_ref()else{
+            c.text(2,2,w-4,if self.is_paused(){self.tr("Paused: press Space to resume","En pausa: pulsa Espacio para continuar")}else{self.tr("Reading CPU details...","Leyendo datos de CPU...")},th.muted);
+            c.text(2,h-1,w-4,self.tr("Esc / I Back","Esc / I Volver"),th.accent);return
+        };
+        c.text(2,1,w-4,&info.name,th.text);
+        let fmt=|v:Option<usize>|v.map_or("--".into(),|v|v.to_string());
+        let num=|v:Option<u64>|v.map_or("--".into(),|v|v.to_string());
+        let freq=|v:Option<u32>|v.map_or("--".into(),|v|format!("{:.2} GHz",v as f64/1000.0));
+        let cache=|v:Option<u64>|v.map_or("--".into(),|v|if v>=1024{format!("{:.1} MiB",v as f64/1024.0)}else{format!("{v} KiB")});
+        let secs=info.uptime_secs;
+        let total=info.logical.max(info.usages.len()).min(256);
+        let cols=(w/20).clamp(2,5).min(total.max(1));
+        let stats=if h>=17{5}else{3};
+        let area=h.saturating_sub(3+stats+1);
+        let visible_rows=(area/5).max(1).min(total.max(1).div_ceil(cols));
+        let tile_h=(area/visible_rows).clamp(5,10);
+        let per_page=cols*visible_rows;
+        let pages=total.max(1).div_ceil(per_page);
+        self.cpu_page=self.cpu_page.min(pages-1);
+        let start=self.cpu_page*per_page;
+        let end=(start+per_page).min(total);
+        c.text(2,2,w-4,&format!("{}  |  {}/{}  |  {} 60 s",self.tr("Logical processors","Procesadores lógicos"),self.cpu_page+1,pages,self.tr("history","historial")),th.muted);
+        let tile_w=(w-2)/cols;
+        for i in start..end{
+            let j=i-start;let x=1+(j%cols)*tile_w;let y=3+(j/cols)*tile_h;
+            let tw=tile_w.saturating_sub(1);let hh=tile_h.saturating_sub(1);
+            let val=info.usages.get(i).copied().flatten();
+            let title=format!("CPU {:02}",i+1);
+            let empty=VecDeque::new();
+            let history=self.cpu_histories.get(i).unwrap_or(&empty);
+            let clock=history.back().map(|s|s.0).unwrap_or_else(Instant::now);
+            let epoch=history.front().map(|s|s.0).unwrap_or(clock);
+            let dot=60.0/(tw.saturating_sub(4).max(1) as f64*2.0);
+            let plot=Plot{style:self.style(),clock,epoch,dot,delay:0.0};
+            Panel{x,y,w:tw,h:hh,title:&title,value:val.map_or("--".into(),|v|format!("{v:.0}%")),note:"60 s".into(),level:val.unwrap_or(0.0),ceiling:100.0,colors:&th.cpu}
+                .draw(c,history,plot);
+        }
+        let y=h-stats-1;
+        let cpu=format!("{} {:.1}%  |  {} {}",self.tr("Usage","Uso"),self.shown_cpu,self.tr("Avg. speed","Velocidad media"),freq(info.current_mhz));
+        c.text(2,y,w-4,&cpu,th.accent);
+        c.text(2,y+1,w-4,&format!("{} {} | {} {} | {} {}",self.tr("Cores","Núcleos"),fmt(info.physical),self.tr("Logical","Lógicos"),info.logical,self.tr("Base","Base"),freq(info.base_mhz)),th.text);
+        c.text(2,y+2,w-4,&format!("{} {} | {} {} | {} {}",self.tr("Processes","Procesos"),self.rows.len(),self.tr("Threads","Hilos"),num(info.threads),self.tr("Handles","Identificadores"),num(info.handles)),th.text);
+        if stats>=5{
+            c.text(2,y+3,w-4,&format!("L1 {} | L2 {} | L3 {}",cache(info.l1_kb),cache(info.l2_kb),cache(info.l3_kb)),th.muted);
+            c.text(2,y+4,w-4,&format!("{} {} | {} {}:{:02}:{:02}:{:02}",self.tr("Sockets","Sockets"),fmt(info.sockets),self.tr("Uptime","Tiempo activo"),secs/86400,(secs/3600)%24,(secs/60)%60,secs%60),th.muted);
+        }
+        c.text(2,h-1,w-4,self.tr("Esc / I Back  |  PgUp/PgDn pages","Esc / I Volver  |  RePág/AvPág páginas"),th.accent);
+    }
     fn draw_title(&self, c: &mut Canvas, now: Instant) {
         let th = c.theme;
         let w = c.width;
@@ -549,7 +747,7 @@ impl App {
         let gpu_x = if has_gpu { ram_x - (bar + 9) } else { ram_x };
         let cpu_x = gpu_x - (bar + 9);
         let pid_x = cpu_x - 8;
-        self.layout = Layout { list_y: y + 1, list_h, pid_x, cpu_x, gpu_x, ram_x, list_w: w, set: Rows::default(), settings_toggle: None };
+        self.layout = Layout { list_y: y + 1, list_h, pid_x, cpu_x, gpu_x, ram_x, list_w: w, set: Rows::default(), settings_toggle: None, cpu_graph:None };
         c.fill(1, y, w - 2, 1, th.panel);
         let arrow = match (ascii, self.descending) { (true, true) => "v", (true, false) => "^", (false, true) => "▼", (false, false) => "▲" };
         let title = |sort: Sort, name: &str| if self.sort == sort { (format!("{name} {arrow}"), th.accent) } else { (name.to_string(), th.muted) };
@@ -614,26 +812,54 @@ impl App {
 
 impl App {
     fn draw_settings(&mut self, c: &mut Canvas, chosen: usize, x: usize, y: usize, w: usize, seconds: f64) {
-        const FIELD: usize = 22; // "< " + 18 + " >"
+        const FIELD: usize = 24; // "< " + 18 + " >"
         let th = c.theme;
         let lines = c.height - y - 2;
+        let gap=0;
         c.fill(x, y, w, lines + 1, th.panel);
         c.text(x + 2, y, w - 3, self.tr("SETTINGS", "AJUSTES"), th.accent);
         // The last line is for the note about the file, if there is room.
-        let total = self.settings_count();
+        let rows=self.drawer_rows();
+        let total=rows.len();
+        let lines=lines.saturating_sub(gap);
         let room = if lines > total { lines - 1 } else { lines };
         let step = if self.modules.is_none() && room >= total * 2 { 2 } else { 1 };
         let count = total.min(room / step);
         let first = (chosen + 1).saturating_sub(count);
         let value_x = x + w - FIELD - 1;
-        self.layout.set = Rows { x, y: y + 1, value_x, step, first, count };
+        self.layout.set = Rows { x, y: y + 1 + gap, value_x, step, first, count };
         for line in first..first+count {
-            let y = y + 1 + (line - first) * step;
-            if self.modules.is_some() && line == ITEMS.len() { c.text(x + 2, y, w - 3, self.tr("MODULES", "MÓDULOS"), th.accent); continue; }
+            let y = y + 1 + gap + (line - first) * step;
+            if rows[line]==DrawerRow::Spacer {continue;}
+            if rows[line]==DrawerRow::Header { c.text(x + 2, y, w - 3, self.tr("MODULES", "MÓDULOS"), th.accent); continue; }
             let on = line == chosen;
             if on { c.fill(x, y, w, 1, th.selected); }
+            match rows[line]{
+                DrawerRow::Catalog=>{
+                    let value=match self.catalog_view{
+                        CatalogView::Idle=>self.tr("Check","Consultar"),
+                        CatalogView::Checking=>self.tr("Checking...","Consultando"),
+                        CatalogView::Ready{..}=>self.tr("Refresh","Consultar"),
+                        CatalogView::Failed=>self.tr("Retry","Reintentar")
+                    };
+                    c.text(x+2,y,w.saturating_sub(14),self.tr("Refresh module list","Actualizar lista de módulos"),if on{th.text}else{th.muted});
+                    c.text_right(x+w-2,y,12,value,th.accent);continue
+                }
+                DrawerRow::CatalogInfo=>{
+                    if let CatalogView::Ready{verified,updates,..}=&self.catalog_view{
+                        let update=match updates{[true,true]=>self.tr("Disk + Network update","Actualizar Disco y Red"),[true,false]=>self.tr("Disk update","Actualización Disco"),[false,true]=>self.tr("Network update","Actualización Red"),_=>self.tr("No updates","Sin actualizaciones")};
+                        c.text(x+2,y,w-4,&format!("{verified} {} | {update}",self.tr("verified","verificados")),th.muted);
+                    }continue
+                }
+                DrawerRow::NewModule(i)=>{
+                    if let CatalogView::Ready{new_kinds,..}=&self.catalog_view{
+                        if let Some(name)=new_kinds.get(i){c.text(x+2,y,w-4,&format!("{} {name} ({})",self.tr("New:","Nuevo:"),self.tr("needs support","requiere soporte")),th.accent);}
+                    }continue
+                }
+                _=>{}
+            }
             let s = &self.settings;
-            let (label, value) = if let Some(&item)=ITEMS.get(line) { match item {
+            let (label, value) = if let DrawerRow::Setting(item)=rows[line] { match item {
                 Item::Lang => (self.tr("Language", "Idioma"), self.tr("English", "Español").to_string()),
                 Item::Colors => (self.tr("Colors", "Colores"), match s.colors {
                     Colors::Night => self.tr("Night", "Noche"), Colors::Amber => self.tr("Amber", "Ámbar"),
@@ -646,15 +872,13 @@ impl App {
                 Item::Interval => (self.tr("Read processes", "Leer procesos"), format!("{} {} s", self.tr("every", "cada"), s.interval as f64 / 1000.0)),
                 Item::Gpu => (self.tr("Monitor GPU", "Monitorizar GPU"), if !s.gpu { self.tr("Off", "Desactivada") } else if self.card == Gpu::Missing { self.tr("Not available", "No disponible") } else { self.tr("On", "Activada") }.into()),
                 Item::Disk | Item::Network => unreachable!("module rows use their own state"),
-            }} else if line>=ITEMS.len()+3 {
-                let kind=ModuleKind::ALL[line-ITEMS.len()-3];
-                let label=match kind {ModuleKind::Disk=>self.tr("Remove disk","Quitar disco"),ModuleKind::Network=>self.tr("Remove network","Quitar red")};
-                let status=self.modules.unwrap()[kind.index()].status;
-                let value=if matches!(status,ModuleStatus::Installed|ModuleStatus::Active|ModuleStatus::Failed|ModuleStatus::Invalid){self.tr("Uninstall","Desinstalar")}else{"--"};
-                (label,value.into())
+            }} else if let DrawerRow::Monitor(kind)=rows[line] {
+                let label=match kind{ModuleKind::Disk=>self.tr("Monitor disk","Monitorizar disco"),ModuleKind::Network=>self.tr("Monitor network","Monitorizar red")};
+                let active=self.modules.unwrap()[kind.index()].status==ModuleStatus::Active;
+                (label,if active{self.tr("On","Activado")}else{self.tr("Off","Desactivado")}.into())
             } else {
-                let kind = ModuleKind::ALL[line-ITEMS.len()-1];
-                let label = match kind { ModuleKind::Disk=>self.tr("Disk", "Disco"), ModuleKind::Network=>self.tr("Network", "Red") };
+                let DrawerRow::Package(kind)=rows[line] else{continue};
+                let label=match kind {ModuleKind::Disk=>self.tr("Disk","Disco"),ModuleKind::Network=>self.tr("Network","Red")};
                 let status=self.modules.unwrap()[kind.index()].status;
                 let value=match status {
                     ModuleStatus::Available => self.tr("Download", "Descargar").into(),
@@ -671,8 +895,13 @@ impl App {
                 };(label,value)
             };
             c.text(x + 2, y, w - FIELD - 4, label, if on { th.text } else { th.muted });
-            let pad = 18usize.saturating_sub(value.chars().count()) / 2;
-            c.text(value_x + 2 + pad, y, 18, &value, th.text);
+            if matches!(rows[line],DrawerRow::Monitor(_)){
+                c.text(value_x+2,y,13,&value,th.text);
+                c.text(value_x+15,y,8,self.tr("X Remove","X Quitar"),th.accent);
+            }else{
+                let pad=18usize.saturating_sub(value.chars().count())/2;
+                c.text(value_x+2+pad,y,18,&value,th.text);
+            }
             for (dx, ch) in [(0, "<"), (FIELD - 1, ">")] { c.text(value_x + dx, y, 1, ch, if on { th.accent } else { th.muted }); }
         }
         if room < lines {
@@ -681,11 +910,12 @@ impl App {
                 Storage::Saved => (self.tr("Saved in taskmon.ini", "Se guarda en taskmon.ini"), th.muted),
                 Storage::Failed => (self.tr("Could not save taskmon.ini", "No se pudo guardar taskmon.ini"), th.cpu[2]),
             };
-            c.text(x + 2, y + lines, w - 3, note, color);
+            c.text(x + 2, y + lines + gap, w - 3, note, color);
         }
     }
 }
 
+fn panel_height(h: usize) -> usize { if h >= 18 { (h * 2 / 5).clamp(6, 20) } else { 3 } }
 fn push(q: &mut VecDeque<(Instant, f64)>, now: Instant, v: f64) {
     if q.len() == HISTORY { q.pop_front(); }
     q.push_back((now, v));
@@ -749,11 +979,13 @@ impl Panel<'_> {
         for i in 1..w - 1 { c.put(x + i, y, across, th.line, th.panel); c.put(x + i, y + h - 1, across, th.line, th.panel); }
         for j in 1..h - 1 { c.put(x, y + j, down, th.line, th.panel); c.put(x + w - 1, y + j, down, th.line, th.panel); }
         for (cx, cy, ch) in [(x, y, tl), (x + w - 1, y, tr), (x, y + h - 1, bl), (x + w - 1, y + h - 1, br)] { c.put(cx, cy, ch, th.line, th.panel); }
-        c.text(x + 2, y, w, &format!(" {} ", self.title), th.muted);
+        let title=format!(" {} ",self.title);
+        c.text(x+2,y,w.saturating_sub(4),&title,th.muted);
+        let value_x=2+title.chars().count();
         let color = ramp(self.colors, self.level / 100.0);
-        c.text(x + 7, y, w, &format!("{} ", self.value), mix(th.text, color, 0.7));
+        c.text(x+value_x,y,w.saturating_sub(value_x+1),&format!("{} ",self.value),mix(th.text,color,0.7));
         // The note is left out when it does not fit whole.
-        let (used, need) = (7 + self.value.chars().count() + 1, self.note.chars().count() + 2);
+        let (used, need) = (value_x+self.value.chars().count()+1,self.note.chars().count()+2);
         if need > 2 && used + need + 2 <= w { c.text_right(x + w - 2, y, need, &format!(" {} ", self.note), th.muted); }
         draw_bar(c, x + 2, y + h - 2, w - 4, self.level / 100.0, |t| ramp(self.colors, t), th.panel, ascii);
         let rows = h - 3;
@@ -868,16 +1100,44 @@ mod tests {
         }
     }
     #[test] fn modules_have_real_progress_and_separate_actions() {
-        let t=Instant::now(); let mut a=App::new(Settings::default(),true); let mut c=Canvas::new(120,30);
+        let t=Instant::now();let mut a=App::new(Settings::default(),true);let mut c=Canvas::new(120,30);
         a.set_module_views([ModuleView::new(ModuleStatus::Available),ModuleView::new(ModuleStatus::Installed)]);
-        a.handle(Input::Char('s'),t); for _ in 0..7 { a.handle(Input::Down,t); }
-        assert_eq!(a.editing,Some(8)); a.handle(Input::Enter,t); assert_eq!(a.take_module_request(),Some(ModuleKind::Disk)); assert!(!a.settings.disk);
+        a.handle(Input::Char('s'),t);for _ in 0..7{a.handle(Input::Down,t);}
+        assert_eq!(a.drawer_rows()[a.editing.unwrap()],DrawerRow::Monitor(ModuleKind::Network));
+        a.handle(Input::Enter,t);assert_eq!(a.take_module_request(),Some(ModuleKind::Network));
+        a.handle(Input::Down,t);assert_eq!(a.drawer_rows()[a.editing.unwrap()],DrawerRow::Package(ModuleKind::Disk));
+        a.handle(Input::Enter,t);assert_eq!(a.take_module_request(),Some(ModuleKind::Disk));
         a.set_module_views([ModuleView::new(ModuleStatus::Downloading{received:60,total:Some(100)}),ModuleView::new(ModuleStatus::Installed)]);
-        a.draw(&mut c,t); assert!(screen(&c).contains("60%") && screen(&c).contains("MODULES"));
-        a.handle(Input::Enter,t); assert_eq!(a.take_module_request(),None);
-        a.handle(Input::Down,t); a.handle(Input::Enter,t); assert_eq!(a.take_module_request(),Some(ModuleKind::Network));
-        a.set_module_active(ModuleKind::Network,true); assert!(a.settings.network); assert_eq!(a.take_changes(),[Item::Network]);
-        let mut small=Canvas::new(MIN_WIDTH,MIN_HEIGHT); a.draw(&mut small,t); assert!(screen(&small).contains("Activate"));
+        a.draw(&mut c,t);assert!(screen(&c).contains("60%")&&screen(&c).contains("MODULES"));
+        let lines:Vec<_>=screen(&c).lines().map(str::to_owned).collect();
+        let header=lines.iter().position(|l|l.contains("MODULES")).unwrap();
+        assert!(lines[header-1].chars().skip(120-SETTINGS_WIDTH).all(|c|c==' '));
+        a.handle(Input::Enter,t);assert_eq!(a.take_module_request(),None);
+        a.set_module_views([ModuleView::new(ModuleStatus::Active),ModuleView::new(ModuleStatus::Installed)]);
+        assert_eq!(a.drawer_rows()[a.editing.unwrap()],DrawerRow::Monitor(ModuleKind::Disk));
+        a.draw(&mut c,t);assert!(screen(&c).contains("Monitor disk")&&screen(&c).contains("Monitor network")&&screen(&c).contains("Refresh module list"));
+        assert!(!screen(&c).contains("Download"));
+        a.handle(Input::Char('x'),t);assert_eq!(a.take_module_remove_request(),Some(ModuleKind::Disk));
+        a.handle(Input::Delete,t);assert_eq!(a.take_module_remove_request(),Some(ModuleKind::Disk));
+        a.handle(Input::Char(' '),t);assert_eq!(a.take_module_request(),Some(ModuleKind::Disk));assert!(a.paused.is_none());
+        assert!(!a.take_catalog_request());
+        a.handle(Input::End,t);a.handle(Input::Down,t);a.handle(Input::Down,t);
+        assert_eq!(a.drawer_rows()[a.editing.unwrap()],DrawerRow::Catalog);
+        a.handle(Input::Enter,t);assert!(a.take_catalog_request());
+        a.set_catalog_view(CatalogView::Ready{verified:2,updates:[false,false],new_kinds:vec![]});
+        a.draw(&mut c,t);assert!(screen(&c).contains("2 verified"));
+        let mut small=Canvas::new(MIN_WIDTH,MIN_HEIGHT);a.draw(&mut small,t);
+    }
+    #[test] fn cpu_detail_click_and_back_with_small_grid(){
+        let t=Instant::now();let mut a=App::new(Settings::default(),true);a.enable_cpu_detail();
+        let mut c=Canvas::new(120,36);a.draw(&mut c,t);
+        a.handle(Input::Click(3,3),t);assert!(a.cpu_detail_open());
+        a.ingest_cpu_detail(CpuDetailView{name:"CPU Demo".into(),logical:14,physical:Some(12),sockets:Some(1),base_mhz:Some(1300),current_mhz:Some(900),uptime_secs:100,usages:vec![Some(25.0);14],threads:Some(100),handles:None,l1_kb:None,l2_kb:None,l3_kb:None},t);
+        a.draw(&mut c,t);assert!(screen(&c).contains("CPU Demo")&&screen(&c).contains("CPU 14"));
+        let d=a.cpu_detail.clone().unwrap();a.ingest_cpu_detail(d,t+Duration::from_secs(2));
+        a.draw(&mut c,t+Duration::from_secs(2));assert!(screen(&c).chars().any(|ch|('\u{2801}'..='\u{28ff}').contains(&ch)));
+        let mut small=Canvas::new(56,12);a.draw(&mut small,t);a.handle(Input::PageDown,t);a.draw(&mut small,t);
+        assert!(a.handle(Input::Escape,t));assert!(!a.cpu_detail_open()&&a.cpu_histories.is_empty());
     }
     #[test] fn language_changes_only_in_settings() {
         let t = Instant::now(); let mut a = App::new(Settings::default(), true);
@@ -944,7 +1204,7 @@ mod tests {
         a.handle(Input::Char('s'), t); a.draw(&mut wide, t);
         let text = screen(&wide);
         assert!(text.contains("SETTINGS") && text.contains("p1.exe") && text.contains("Saved in taskmon.ini"), "{text}");
-        assert_eq!(a.layout.set.y, 2, "drawer starts under the title, not under graphs");
+        assert_eq!(a.layout.set.y, 2, "drawer starts immediately under its title");
         assert_eq!(a.layout.list_w, 120 - SETTINGS_WIDTH);
         assert!(text.lines().nth(1).unwrap().chars().skip(120 - SETTINGS_WIDTH).collect::<String>().contains("SETTINGS"));
         let (button_x, _, button_y) = a.layout.settings_toggle.unwrap();
@@ -980,6 +1240,33 @@ mod tests {
         }
         assert!(a.handle(Input::Escape, t) && a.editing.is_none());
         assert!(!a.handle(Input::Escape, t));
+    }
+    #[test] fn split_frames_send_each_area_apart_and_lose_nothing() {
+        let t = Instant::now(); let mut a = App::new(Settings::default(), true); let (w, h) = (120, 30);
+        let mut c = Canvas::new(w, h); let mut out = String::new();
+        let rows = |s: &str| -> Vec<usize> { s.split("\x1b[").filter_map(|p| p.split_once('H')?.0.split_once(';')?.0.parse::<usize>().ok()).map(|y| y - 1).collect() };
+        a.ingest(snapshot(1, 5.0, &[(1, Some(9.0), 1), (2, Some(5.0), 1)]), t);
+        a.draw(&mut c, t); c.flush(&mut out);
+        let y = panel_height(h) + 1;
+        a.ingest(snapshot(2, 60.0, &[(1, Some(1.0), 1), (2, Some(50.0), 1)]), after(t, 100)); a.sample(Some(60.0), None, after(t, 100));
+        a.draw(&mut c, after(t, 200));
+        assert_eq!((a.part(0, h), a.part(1, h), a.part(2, h)), (Part::Above(y), Part::Above(y), Part::Below(y)));
+        c.flush_part(&mut out, a.part(0, h));
+        assert!(!rows(&out).is_empty() && rows(&out).iter().all(|r| *r < y));
+        c.flush_part(&mut out, a.part(2, h));
+        assert!(!rows(&out).is_empty() && rows(&out).iter().all(|r| *r >= y));
+        // Between both, everything was sent.
+        c.flush(&mut out); assert!(out.is_empty());
+        // The drawer crosses both areas, and a new size needs the whole screen.
+        a.handle(Input::Char('s'), after(t, 300)); assert_eq!(a.part(0, h), Part::All);
+        let mut new = Canvas::new(w, h); a.draw(&mut new, after(t, 400)); new.flush_part(&mut out, Part::Above(y));
+        assert!(new.sent == new.cells);
+    }
+    #[test] fn invisible_blank_foreground_does_not_repaint(){
+        let mut c=Canvas::new(5,2);let mut out=String::new();
+        c.put(0,0,' ',(10,20,30),NIGHT.bg);c.flush(&mut out);
+        c.put(0,0,' ',(200,20,30),NIGHT.bg);c.flush(&mut out);assert!(out.is_empty());
+        c.put(0,0,'X',(200,20,30),NIGHT.bg);c.flush(&mut out);assert!(out.contains('X'));
     }
     #[test] fn interpolates_history() {
         let t = Instant::now(); let mut q = VecDeque::new();

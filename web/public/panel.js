@@ -192,7 +192,7 @@ try {
   console.error(error);
   const image = new Image(990, 540);
   image.src = "/demo.png";
-  image.alt = t("The panel: CPU and RAM graphs above a process list with colored bars", "El panel: gráficas de CPU y RAM sobre una lista de procesos con barras de color");
+  image.alt = t("The panel: CPU, GPU and RAM graphs above a process list with colored bars", "El panel: gráficas de CPU, GPU y RAM sobre una lista de procesos con barras de color");
   document.getElementById("pantalla").replaceWith(image);
   document.getElementById("panel-ayuda").textContent = t("Your browser could not open the interactive demo. This is a picture of the panel with made-up processes.", "Tu navegador no ha podido abrir la demo interactiva. Esta es una imagen del panel con procesos inventados.");
 }

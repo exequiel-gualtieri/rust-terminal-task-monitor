@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Taskmon · Uso de CPU y eficiencia</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:dark;scroll-padding:1rem}
+body{margin:0 auto;padding:24px clamp(12px,3vw,44px) 48px;max-width:1450px;background:#080f1c;color:#f4f7ff;
+font:16px/1.5 "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+h1{font-size:clamp(23px,3vw,36px);line-height:1.15;letter-spacing:-.03em;margin:8px 0 16px}
+h2{margin:34px 0 8px;font-size:25px}h3{margin:0 0 12px;font-size:19px}
+p,small,dt,li{color:#b2c2d7}p{margin:8px 0}small{font-size:15px}
+a{color:#58e3bd;text-underline-offset:4px}header,nav,.tools{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+header,.tools{justify-content:space-between}header{margin-bottom:20px}nav a,summary,label{cursor:pointer}
+nav a{text-decoration:none;font-weight:600;background:#16253c;border-radius:22px;padding:8px 16px}
+nav a:hover,nav a[aria-current]{background:#58e3bd;color:#092322}:focus-visible{outline:3px solid #ffdf97;outline-offset:3px}
+.scroll{overflow-x:auto;border-radius:16px;border:1px solid #23354e}svg{display:block;width:100%;height:auto;min-width:1000px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,410px),1fr));gap:16px;margin-top:18px}
+article,details{padding:20px clamp(16px,2vw,28px);background:#111f32;border:1px solid #253951;border-radius:16px}
+article p{font-size:15px}dl{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;margin:12px 0;border-block:1px solid #304057;padding:14px 0}
+dd{margin:0;text-align:right;font-weight:600}dd small{font-weight:400}.tools{margin:32px 0 12px}.tools h2{margin:0}
+input{accent-color:#58e3bd;width:18px;height:18px;vertical-align:middle}.table{margin-top:22px}
+table{width:100%;border-collapse:collapse;white-space:nowrap;background:#101d31;text-align:right;font-size:15px}
+tr>*{padding:10px 12px;border-bottom:1px solid #2c3c55}th:first-child{text-align:left}thead{background:#1b2b44}
+thead th[colspan]{text-align:center;color:#58e3bd}tbody th{font-weight:500;position:sticky;left:0;background:#101d31}
+tbody td:nth-child(5),tbody td:nth-child(9){color:#58e3bd;font-weight:600}
+tbody td:nth-child(6),tbody td:nth-child(10){color:#a7b6ff}tbody tr:hover,tbody tr:hover th{background:#1a3045}
+.sample{font-size:14px;color:#b2c2d7}body:not(:has(#rounds:checked)) .sample{display:none}
+details{margin-top:20px}summary{font-size:18px;font-weight:600}li{margin:10px 0}code{overflow-wrap:anywhere}
+.note{font-size:14px}.mobile{display:none}@media(max-width:1020px){.mobile{display:block}nav a{font-size:14px;padding:7px 12px}}
+@media print{nav,.tools label,.mobile{display:none}section[hidden]{display:block}.scroll{overflow:visible}svg{min-width:0}section,article{break-inside:avoid}table{font-size:9px}tr>*{padding:3px}}
+</style>
+<body><header><h1>Taskmon y el Administrador de tareas</h1>
+<nav aria-label="Gráficas"><a href="#cpu">CPU general</a><a href="#eficiencia">Eficiencia</a><a href="#datos">Datos</a></nav></header>
+<p class="mobile">Desliza la gráfica para comparar las dos terminales.</p>
+<main><section id="cpu" aria-label="Uso de CPU"><div class="scroll" tabindex="0"><svg xmlns="http://www.w3.org/2000/svg" width="1360" height="966" viewBox="0 0 1360 966" role="img" aria-labelledby="cpu-name cpu-detail">
+<title id="cpu-name">Uso de CPU del equipo · Taskmon</title><desc id="cpu-detail">Porcentaje de la capacidad total del equipo. Taskmon incluye el proceso y la terminal que dibuja la interfaz. Dos terminales y ocho configuraciones. Las dos últimas filas corresponden al mismo ejecutable local.</desc>
+<g font-family="Segoe UI, Arial, sans-serif" style="font-variant-numeric:tabular-nums">
+<rect x="0.00" y="0" width="1360.00" height="966" rx="0" fill="#0b1423"/>
+<path d="M44 47h10l6-14 8 25 6-16 5 5h9" fill="none" stroke="#58e3bd" stroke-width="3" stroke-linejoin="round"/>
+<text x="102.00" y="52" text-anchor="start" font-size="15" font-weight="700" fill="#58e3bd">TASKMON    /    PRUEBAS DE RENDIMIENTO</text>
+<text x="1314.00" y="52" text-anchor="end" font-size="15" font-weight="600" fill="#b2c2d7">WINDOWS  26300     /     27.12.2026</text>
+<text x="44.00" y="106" text-anchor="start" font-size="39" font-weight="700" fill="#f4f7ff">Uso de CPU del equipo</text>
+<text x="45.00" y="141" text-anchor="start" font-size="19" font-weight="400" fill="#b2c2d7">Porcentaje de la capacidad total del equipo. Taskmon incluye el proceso y la terminal que dibuja la interfaz.</text>
+<rect x="46.00" y="174" width="24.00" height="10" rx="3" fill="#58e3bd"/>
+<text x="80.00" y="185" text-anchor="start" font-size="17" font-weight="600" fill="#f4f7ff">Taskmon + terminal</text>
+<rect x="286.00" y="174" width="24.00" height="10" rx="3" fill="#a7b6ff"/>
+<text x="320.00" y="185" text-anchor="start" font-size="17" font-weight="600" fill="#f4f7ff">Administrador de tareas</text>
+<text x="1314.00" y="185" text-anchor="end" font-size="17" font-weight="400" fill="#b2c2d7">Media de 2 rondas de 30 s  ·  88 × 30 celdas</text>
+<rect x="30.00" y="207" width="1300.00" height="635" rx="18" fill="#111f32"/>
+<rect x="31.00" y="771" width="1298.00" height="63" rx="9" fill="#133536"/>
+<text x="53.00" y="246" text-anchor="start" font-size="19" font-weight="600" fill="#b2c2d7">Versión</text>
+<text x="53.00" y="332" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.1.0</text>
+<text x="53.00" y="399" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.2.0</text>
+<text x="53.00" y="466" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.3.0</text>
+<text x="53.00" y="533" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.4.0</text>
+<text x="53.00" y="600" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.5.0</text>
+<text x="53.00" y="667" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.6.0</text>
+<rect x="51.00" y="696" width="1258.00" height="1" rx="0" fill="#586c88"/>
+<text x="53.00" y="742" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">Local · completo</text>
+<text x="53.00" y="809" text-anchor="start" font-size="18" font-weight="600" fill="#58e3bd">Actual · repartido</text>
+<text x="250.00" y="246" text-anchor="start" font-size="23" font-weight="650" fill="#f4f7ff">Consola clásica</text>
+<rect x="250.00" y="292" width="1.50" height="532" rx="0" fill="#657992"/>
+<text x="250.00" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">0,00 %</text>
+<rect x="330.20" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="330.20" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">0,10 %</text>
+<rect x="410.40" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="410.40" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">0,20 %</text>
+<rect x="490.60" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="490.60" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">0,30 %</text>
+<rect x="570.80" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="570.80" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">0,40 %</text>
+<rect x="651.00" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="651.00" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">0,50 %</text>
+<g><title>Consola clásica · 0.1.0 · Taskmon + terminal · 0,357 %</title>
+<rect x="250.00" y="309" width="286.23" height="12" rx="3" fill="#58e3bd"/>
+<text x="751.00" y="321" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">0,357 %</text>
+</g>
+<g><title>Consola clásica · 0.1.0 · Administrador de tareas · 0,388 %</title>
+<rect x="250.00" y="332" width="311.57" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="344" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">0,388 %</text>
+</g>
+<g><title>Consola clásica · 0.2.0 · Taskmon + terminal · 0,413 %</title>
+<rect x="250.00" y="376" width="330.97" height="12" rx="3" fill="#58e3bd"/>
+<text x="751.00" y="388" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">0,413 %</text>
+</g>
+<g><title>Consola clásica · 0.2.0 · Administrador de tareas · 0,415 %</title>
+<rect x="250.00" y="399" width="332.46" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="411" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">0,415 %</text>
+</g>
+<g><title>Consola clásica · 0.3.0 · Taskmon + terminal · 0,418 %</title>
+<rect x="250.00" y="443" width="335.47" height="12" rx="3" fill="#58e3bd"/>
+<text x="751.00" y="455" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">0,418 %</text>
+</g>
+<g><title>Consola clásica · 0.3.0 · Administrador de tareas · 0,426 %</title>
+<rect x="250.00" y="466" width="341.43" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="478" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">0,426 %</text>
+</g>
+<g><title>Consola clásica · 0.4.0 · Taskmon + terminal · 0,418 %</title>
+<rect x="250.00" y="510" width="335.47" height="12" rx="3" fill="#58e3bd"/>
+<text x="751.00" y="522" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">0,418 %</text>
+</g>
+<g><title>Consola clásica · 0.4.0 · Administrador de tareas · 0,376 %</title>
+<rect x="250.00" y="533" width="301.18" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="545" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">0,376 %</text>
+</g>
+<g><title>Consola clásica · 0.5.0 · Taskmon + terminal · 0,398 %</title>
+<rect x="250.00" y="577" width="318.98" height="12" rx="3" fill="#58e3bd"/>
+<text x="751.00" y="589" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">0,398 %</text>
+</g>
+<g><title>Consola clásica · 0.5.0 · Administrador de tareas · 0,342 %</title>
+<rect x="250.00" y="600" width="274.26" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="612" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">0,342 %</text>
+</g>
+<g><title>Consola clásica · 0.6.0 · Taskmon + terminal · 0,409 %</title>
+<rect x="250.00" y="644" width="327.97" height="12" rx="3" fill="#58e3bd"/>
+<text x="751.00" y="656" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">0,409 %</text>
+</g>
+<g><title>Consola clásica · 0.6.0 · Administrador de tareas · 0,379 %</title>
+<rect x="250.00" y="667" width="304.12" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="679" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">0,379 %</text>
+</g>
+<g><title>Consola clásica · Local · completo · Taskmon + terminal · 0,398 %</title>
+<rect x="250.00" y="719" width="318.96" height="12" rx="3" fill="#58e3bd"/>
+<text x="751.00" y="731" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">0,398 %</text>
+</g>
+<g><title>Consola clásica · Local · completo · Administrador de tareas · 0,357 %</title>
+<rect x="250.00" y="742" width="286.17" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="754" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">0,357 %</text>
+</g>
+<g><title>Consola clásica · Actual · repartido · Taskmon + terminal · 0,318 %</title>
+<rect x="250.00" y="786" width="254.90" height="12" rx="3" fill="#58e3bd"/>
+<text x="751.00" y="798" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">0,318 %</text>
+</g>
+<g><title>Consola clásica · Actual · repartido · Administrador de tareas · 0,390 %</title>
+<rect x="250.00" y="809" width="313.03" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="821" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">0,390 %</text>
+</g>
+<text x="795.00" y="246" text-anchor="start" font-size="23" font-weight="650" fill="#f4f7ff">Windows Terminal</text>
+<rect x="795.00" y="292" width="1.50" height="532" rx="0" fill="#657992"/>
+<text x="795.00" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">0,00 %</text>
+<rect x="875.20" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="875.20" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">0,10 %</text>
+<rect x="955.40" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="955.40" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">0,20 %</text>
+<rect x="1035.60" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="1035.60" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">0,30 %</text>
+<rect x="1115.80" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="1115.80" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">0,40 %</text>
+<rect x="1196.00" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="1196.00" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">0,50 %</text>
+<g><title>Windows Terminal · 0.1.0 · Taskmon + terminal · 0,195 %</title>
+<rect x="795.00" y="309" width="156.46" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="321" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">0,195 %</text>
+</g>
+<g><title>Windows Terminal · 0.1.0 · Administrador de tareas · 0,388 %</title>
+<rect x="795.00" y="332" width="311.42" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="344" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">0,388 %</text>
+</g>
+<g><title>Windows Terminal · 0.2.0 · Taskmon + terminal · 0,214 %</title>
+<rect x="795.00" y="376" width="171.43" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="388" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">0,214 %</text>
+</g>
+<g><title>Windows Terminal · 0.2.0 · Administrador de tareas · 0,353 %</title>
+<rect x="795.00" y="399" width="283.23" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="411" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">0,353 %</text>
+</g>
+<g><title>Windows Terminal · 0.3.0 · Taskmon + terminal · 0,225 %</title>
+<rect x="795.00" y="443" width="180.35" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="455" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">0,225 %</text>
+</g>
+<g><title>Windows Terminal · 0.3.0 · Administrador de tareas · 0,349 %</title>
+<rect x="795.00" y="466" width="280.22" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="478" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">0,349 %</text>
+</g>
+<g><title>Windows Terminal · 0.4.0 · Taskmon + terminal · 0,232 %</title>
+<rect x="795.00" y="510" width="186.31" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="522" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">0,232 %</text>
+</g>
+<g><title>Windows Terminal · 0.4.0 · Administrador de tareas · 0,342 %</title>
+<rect x="795.00" y="533" width="274.25" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="545" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">0,342 %</text>
+</g>
+<g><title>Windows Terminal · 0.5.0 · Taskmon + terminal · 0,221 %</title>
+<rect x="795.00" y="577" width="177.36" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="589" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">0,221 %</text>
+</g>
+<g><title>Windows Terminal · 0.5.0 · Administrador de tareas · 0,353 %</title>
+<rect x="795.00" y="600" width="283.18" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="612" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">0,353 %</text>
+</g>
+<g><title>Windows Terminal · 0.6.0 · Taskmon + terminal · 0,253 %</title>
+<rect x="795.00" y="644" width="202.72" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="656" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">0,253 %</text>
+</g>
+<g><title>Windows Terminal · 0.6.0 · Administrador de tareas · 0,357 %</title>
+<rect x="795.00" y="667" width="286.20" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="679" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">0,357 %</text>
+</g>
+<g><title>Windows Terminal · Local · completo · Taskmon + terminal · 0,186 %</title>
+<rect x="795.00" y="719" width="149.05" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="731" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">0,186 %</text>
+</g>
+<g><title>Windows Terminal · Local · completo · Administrador de tareas · 0,331 %</title>
+<rect x="795.00" y="742" width="265.31" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="754" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">0,331 %</text>
+</g>
+<g><title>Windows Terminal · Actual · repartido · Taskmon + terminal · 0,177 %</title>
+<rect x="795.00" y="786" width="141.64" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="798" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">0,177 %</text>
+</g>
+<g><title>Windows Terminal · Actual · repartido · Administrador de tareas · 0,377 %</title>
+<rect x="795.00" y="809" width="302.66" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="821" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">0,377 %</text>
+</g>
+<text x="45.00" y="879" text-anchor="start" font-size="17" font-weight="400" fill="#b2c2d7">La 0.1.0 aún no medía la GPU. Desde la 0.2.0 se activó la medición de GPU. Los módulos opcionales quedaron desactivados.</text>
+<text x="45.00" y="908" text-anchor="start" font-size="17" font-weight="400" fill="#b2c2d7">Las dos filas locales usan el mismo binario. «Completo» actualiza toda la interfaz y «repartido» alterna gráficas y lista.</text>
+<text x="45.00" y="937" text-anchor="start" font-size="16" font-weight="400" fill="#b2c2d7">CPU = 100 × tiempo de CPU / (tiempo transcurrido × 14 procesadores lógicos). El 100 % equivale a todo el equipo.</text>
+</g></svg></div></section><section id="eficiencia" aria-label="Eficiencia"><div class="scroll" tabindex="0"><svg xmlns="http://www.w3.org/2000/svg" width="1360" height="966" viewBox="0 0 1360 966" role="img" aria-labelledby="eficiencia-name eficiencia-detail">
+<title id="eficiencia-name">Ahorro de CPU y RAM · Taskmon</title><desc id="eficiencia-detail">Frente al Administrador de tareas, un valor positivo indica ahorro y uno negativo, mayor consumo. Dos terminales y ocho configuraciones. Las dos últimas filas corresponden al mismo ejecutable local.</desc>
+<g font-family="Segoe UI, Arial, sans-serif" style="font-variant-numeric:tabular-nums">
+<rect x="0.00" y="0" width="1360.00" height="966" rx="0" fill="#0b1423"/>
+<path d="M44 47h10l6-14 8 25 6-16 5 5h9" fill="none" stroke="#58e3bd" stroke-width="3" stroke-linejoin="round"/>
+<text x="102.00" y="52" text-anchor="start" font-size="15" font-weight="700" fill="#58e3bd">TASKMON    /    PRUEBAS DE RENDIMIENTO</text>
+<text x="1314.00" y="52" text-anchor="end" font-size="15" font-weight="600" fill="#b2c2d7">WINDOWS  26300     /     27.12.2026</text>
+<text x="44.00" y="106" text-anchor="start" font-size="39" font-weight="700" fill="#f4f7ff">Ahorro de CPU y RAM</text>
+<text x="45.00" y="141" text-anchor="start" font-size="19" font-weight="400" fill="#b2c2d7">Frente al Administrador de tareas, un valor positivo indica ahorro y uno negativo, mayor consumo.</text>
+<rect x="46.00" y="174" width="24.00" height="10" rx="3" fill="#58e3bd"/>
+<text x="80.00" y="185" text-anchor="start" font-size="17" font-weight="600" fill="#f4f7ff">CPU</text>
+<rect x="156.00" y="174" width="24.00" height="10" rx="3" fill="#a7b6ff"/>
+<text x="190.00" y="185" text-anchor="start" font-size="17" font-weight="600" fill="#f4f7ff">RAM</text>
+<rect x="267.00" y="174" width="24.00" height="10" rx="3" fill="#ffa28a"/>
+<text x="301.00" y="185" text-anchor="start" font-size="17" font-weight="600" fill="#f4f7ff">Mayor consumo</text>
+<text x="1314.00" y="185" text-anchor="end" font-size="17" font-weight="400" fill="#b2c2d7">Media de 2 rondas de 30 s  ·  88 × 30 celdas</text>
+<rect x="30.00" y="207" width="1300.00" height="635" rx="18" fill="#111f32"/>
+<rect x="31.00" y="771" width="1298.00" height="63" rx="9" fill="#133536"/>
+<text x="53.00" y="246" text-anchor="start" font-size="19" font-weight="600" fill="#b2c2d7">Versión</text>
+<text x="53.00" y="332" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.1.0</text>
+<text x="53.00" y="399" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.2.0</text>
+<text x="53.00" y="466" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.3.0</text>
+<text x="53.00" y="533" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.4.0</text>
+<text x="53.00" y="600" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.5.0</text>
+<text x="53.00" y="667" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.6.0</text>
+<rect x="51.00" y="696" width="1258.00" height="1" rx="0" fill="#586c88"/>
+<text x="53.00" y="742" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">Local · completo</text>
+<text x="53.00" y="809" text-anchor="start" font-size="18" font-weight="600" fill="#58e3bd">Actual · repartido</text>
+<text x="250.00" y="246" text-anchor="start" font-size="23" font-weight="650" fill="#f4f7ff">Consola clásica</text>
+<rect x="250.00" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="250.00" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">−25 %</text>
+<rect x="330.20" y="292" width="1.50" height="532" rx="0" fill="#657992"/>
+<text x="330.20" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">0 %</text>
+<rect x="410.40" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="410.40" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">25 %</text>
+<rect x="490.60" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="490.60" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">50 %</text>
+<rect x="570.80" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="570.80" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">75 %</text>
+<rect x="651.00" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="651.00" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">100 %</text>
+<g><title>Consola clásica · 0.1.0 · CPU · +8,1 %</title>
+<rect x="330.20" y="309" width="26.09" height="12" rx="3" fill="#58e3bd"/>
+<text x="751.00" y="321" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+8,1 %</text>
+</g>
+<g><title>Consola clásica · 0.1.0 · RAM · +90,3 %</title>
+<rect x="330.20" y="332" width="289.63" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="344" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+90,3 %</text>
+</g>
+<g><title>Consola clásica · 0.2.0 · CPU · +0,4 %</title>
+<rect x="330.20" y="376" width="1.44" height="12" rx="3" fill="#58e3bd"/>
+<text x="751.00" y="388" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+0,4 %</text>
+</g>
+<g><title>Consola clásica · 0.2.0 · RAM · +86,2 %</title>
+<rect x="330.20" y="399" width="276.68" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="411" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+86,2 %</text>
+</g>
+<g><title>Consola clásica · 0.3.0 · CPU · +1,7 %</title>
+<rect x="330.20" y="443" width="5.60" height="12" rx="3" fill="#58e3bd"/>
+<text x="751.00" y="455" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+1,7 %</text>
+</g>
+<g><title>Consola clásica · 0.3.0 · RAM · +86,2 %</title>
+<rect x="330.20" y="466" width="276.48" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="478" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+86,2 %</text>
+</g>
+<g><title>Consola clásica · 0.4.0 · CPU · −11,4 %</title>
+<rect x="293.67" y="510" width="36.53" height="12" rx="3" fill="#ffa28a"/>
+<text x="751.00" y="522" text-anchor="end" font-size="17" font-weight="600" fill="#ffa28a">−11,4 %</text>
+</g>
+<g><title>Consola clásica · 0.4.0 · RAM · +86,7 %</title>
+<rect x="330.20" y="533" width="278.15" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="545" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+86,7 %</text>
+</g>
+<g><title>Consola clásica · 0.5.0 · CPU · −16,3 %</title>
+<rect x="277.90" y="577" width="52.30" height="12" rx="3" fill="#ffa28a"/>
+<text x="751.00" y="589" text-anchor="end" font-size="17" font-weight="600" fill="#ffa28a">−16,3 %</text>
+</g>
+<g><title>Consola clásica · 0.5.0 · RAM · +86,7 %</title>
+<rect x="330.20" y="600" width="278.23" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="612" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+86,7 %</text>
+</g>
+<g><title>Consola clásica · 0.6.0 · CPU · −7,8 %</title>
+<rect x="305.04" y="644" width="25.16" height="12" rx="3" fill="#ffa28a"/>
+<text x="751.00" y="656" text-anchor="end" font-size="17" font-weight="600" fill="#ffa28a">−7,8 %</text>
+</g>
+<g><title>Consola clásica · 0.6.0 · RAM · +86,8 %</title>
+<rect x="330.20" y="667" width="278.35" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="679" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+86,8 %</text>
+</g>
+<g><title>Consola clásica · Local · completo · CPU · −11,5 %</title>
+<rect x="293.44" y="719" width="36.76" height="12" rx="3" fill="#ffa28a"/>
+<text x="751.00" y="731" text-anchor="end" font-size="17" font-weight="600" fill="#ffa28a">−11,5 %</text>
+</g>
+<g><title>Consola clásica · Local · completo · RAM · +86,8 %</title>
+<rect x="330.20" y="742" width="278.58" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="754" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+86,8 %</text>
+</g>
+<g><title>Consola clásica · Actual · repartido · CPU · +18,6 %</title>
+<rect x="330.20" y="786" width="59.58" height="12" rx="3" fill="#58e3bd"/>
+<text x="751.00" y="798" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+18,6 %</text>
+</g>
+<g><title>Consola clásica · Actual · repartido · RAM · +86,8 %</title>
+<rect x="330.20" y="809" width="278.58" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="821" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+86,8 %</text>
+</g>
+<text x="795.00" y="246" text-anchor="start" font-size="23" font-weight="650" fill="#f4f7ff">Windows Terminal</text>
+<rect x="795.00" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="795.00" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">−25 %</text>
+<rect x="875.20" y="292" width="1.50" height="532" rx="0" fill="#657992"/>
+<text x="875.20" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">0 %</text>
+<rect x="955.40" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="955.40" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">25 %</text>
+<rect x="1035.60" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="1035.60" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">50 %</text>
+<rect x="1115.80" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="1115.80" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">75 %</text>
+<rect x="1196.00" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="1196.00" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">100 %</text>
+<g><title>Windows Terminal · 0.1.0 · CPU · +49,8 %</title>
+<rect x="875.20" y="309" width="159.63" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="321" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+49,8 %</text>
+</g>
+<g><title>Windows Terminal · 0.1.0 · RAM · +36,2 %</title>
+<rect x="875.20" y="332" width="115.98" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="344" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+36,2 %</text>
+</g>
+<g><title>Windows Terminal · 0.2.0 · CPU · +39,5 %</title>
+<rect x="875.20" y="376" width="126.63" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="388" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+39,5 %</text>
+</g>
+<g><title>Windows Terminal · 0.2.0 · RAM · +31,4 %</title>
+<rect x="875.20" y="399" width="100.82" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="411" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+31,4 %</text>
+</g>
+<g><title>Windows Terminal · 0.3.0 · CPU · +35,6 %</title>
+<rect x="875.20" y="443" width="114.33" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="455" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+35,6 %</text>
+</g>
+<g><title>Windows Terminal · 0.3.0 · RAM · +31,6 %</title>
+<rect x="875.20" y="466" width="101.24" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="478" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+31,6 %</text>
+</g>
+<g><title>Windows Terminal · 0.4.0 · CPU · +32,1 %</title>
+<rect x="875.20" y="510" width="102.87" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="522" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+32,1 %</text>
+</g>
+<g><title>Windows Terminal · 0.4.0 · RAM · +31,4 %</title>
+<rect x="875.20" y="533" width="100.85" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="545" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+31,4 %</text>
+</g>
+<g><title>Windows Terminal · 0.5.0 · CPU · +37,4 %</title>
+<rect x="875.20" y="577" width="119.88" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="589" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+37,4 %</text>
+</g>
+<g><title>Windows Terminal · 0.5.0 · RAM · +31,3 %</title>
+<rect x="875.20" y="600" width="100.56" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="612" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+31,3 %</text>
+</g>
+<g><title>Windows Terminal · 0.6.0 · CPU · +29,2 %</title>
+<rect x="875.20" y="644" width="93.57" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="656" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+29,2 %</text>
+</g>
+<g><title>Windows Terminal · 0.6.0 · RAM · +31,3 %</title>
+<rect x="875.20" y="667" width="100.43" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="679" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+31,3 %</text>
+</g>
+<g><title>Windows Terminal · Local · completo · CPU · +43,8 %</title>
+<rect x="875.20" y="719" width="140.58" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="731" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+43,8 %</text>
+</g>
+<g><title>Windows Terminal · Local · completo · RAM · +31,4 %</title>
+<rect x="875.20" y="742" width="100.77" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="754" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+31,4 %</text>
+</g>
+<g><title>Windows Terminal · Actual · repartido · CPU · +53,2 %</title>
+<rect x="875.20" y="786" width="170.67" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="798" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+53,2 %</text>
+</g>
+<g><title>Windows Terminal · Actual · repartido · RAM · +31,7 %</title>
+<rect x="875.20" y="809" width="101.82" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="821" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+31,7 %</text>
+</g>
+<text x="45.00" y="879" text-anchor="start" font-size="17" font-weight="400" fill="#b2c2d7">La 0.1.0 aún no medía la GPU. Desde la 0.2.0 se activó la medición de GPU. Los módulos opcionales quedaron desactivados.</text>
+<text x="45.00" y="908" text-anchor="start" font-size="17" font-weight="400" fill="#b2c2d7">Las dos filas locales usan el mismo binario. «Completo» actualiza toda la interfaz y «repartido» alterna gráficas y lista.</text>
+<text x="45.00" y="937" text-anchor="start" font-size="16" font-weight="400" fill="#b2c2d7">Ahorro = 100 × (1 − media de Taskmon con terminal / media del Administrador). RAM medida como conjunto de trabajo.</text>
+</g></svg></div></section>
+<h2>Versión local con repintado repartido</h2>
+<p>Media de las dos rondas frente al Administrador de tareas abierto al mismo tiempo en el mismo equipo.</p>
+<div class="cards"><article><h3>Consola clásica</h3>
+        <dl><dt>CPU del equipo</dt><dd>0,318 % <small>frente a 0,390 %</small></dd>
+        <dt>RAM</dt><dd>31,0 <small>frente a 235,7 MiB</small></dd></dl>
+        <p><strong style="color:#58e3bd">18,6 % menos</strong> de CPU y <strong style="color:#58e3bd">86,8 % menos</strong> de RAM que el Administrador de tareas.</p>
+        <p>Frente al repintado completo del mismo binario, <strong style="color:#58e3bd">20,1 % menos</strong> de CPU.</p></article><article><h3>Windows Terminal</h3>
+        <dl><dt>CPU del equipo</dt><dd>0,177 % <small>frente a 0,377 %</small></dd>
+        <dt>RAM</dt><dd>161,1 <small>frente a 236,0 MiB</small></dd></dl>
+        <p><strong style="color:#58e3bd">53,2 % menos</strong> de CPU y <strong style="color:#58e3bd">31,7 % menos</strong> de RAM que el Administrador de tareas.</p>
+        <p>Frente al repintado completo del mismo binario, <strong style="color:#58e3bd">5,0 % menos</strong> de CPU.</p></article></div>
+<div class="tools" id="datos"><h2>Datos por versión</h2><label><input id="rounds" type="checkbox"> Mostrar las rondas individuales</label></div>
+<p class="note">La suma incluye Taskmon y su terminal. «Admin.» es el Administrador de tareas. «Carga PC» es la actividad de todo el sistema, incluida la de otras aplicaciones.</p>
+<section class="table" id="classic"><h3>Consola clásica</h3>
+        <div class="scroll" tabindex="0"><table aria-label="Desglose en Consola clásica">
+        <thead><tr><th rowspan="2" scope="col">Versión</th><th rowspan="2" scope="col">Ronda</th>
+        <th colspan="4" scope="colgroup">CPU del equipo (%)</th><th colspan="4" scope="colgroup">RAM (MiB)</th>
+        <th rowspan="2" scope="col">Carga PC</th></tr>
+        <tr><th scope="col">Proceso</th><th scope="col">Terminal</th><th scope="col">Suma</th><th scope="col">Admin.</th><th scope="col">Proceso</th><th scope="col">Terminal</th><th scope="col">Suma</th><th scope="col">Admin.</th></tr></thead>
+        <tbody><tr class="sample"><th scope="row">0.1.0</th><td>1</td><td>0,045</td><td>0,327</td><td>0,372</td><td>0,424</td><td>7,84</td><td>14,35</td><td>22,18</td><td>206,42</td><td>5,0 %</td></tr><tr class="sample"><th scope="row">0.1.0</th><td>2</td><td>0,059</td><td>0,283</td><td>0,342</td><td>0,353</td><td>7,01</td><td>14,30</td><td>21,31</td><td>241,18</td><td>4,7 %</td></tr><tr class="avg"><th scope="row">0.1.0</th><td>Media</td><td>0,052</td><td>0,305</td><td>0,357</td><td>0,388</td><td>7,42</td><td>14,32</td><td>21,75</td><td>223,80</td><td>4,8 %</td></tr><tr class="sample"><th scope="row">0.2.0</th><td>1</td><td>0,067</td><td>0,346</td><td>0,413</td><td>0,454</td><td>16,59</td><td>14,33</td><td>30,92</td><td>208,05</td><td>6,4 %</td></tr><tr class="sample"><th scope="row">0.2.0</th><td>2</td><td>0,082</td><td>0,331</td><td>0,413</td><td>0,376</td><td>16,56</td><td>14,29</td><td>30,85</td><td>241,10</td><td>5,1 %</td></tr><tr class="avg"><th scope="row">0.2.0</th><td>Media</td><td>0,074</td><td>0,338</td><td>0,413</td><td>0,415</td><td>16,58</td><td>14,31</td><td>30,88</td><td>224,58</td><td>5,7 %</td></tr><tr class="sample"><th scope="row">0.3.0</th><td>1</td><td>0,063</td><td>0,342</td><td>0,405</td><td>0,465</td><td>16,59</td><td>14,32</td><td>30,91</td><td>206,56</td><td>5,7 %</td></tr><tr class="sample"><th scope="row">0.3.0</th><td>2</td><td>0,056</td><td>0,376</td><td>0,431</td><td>0,387</td><td>16,63</td><td>14,32</td><td>30,95</td><td>241,15</td><td>5,0 %</td></tr><tr class="avg"><th scope="row">0.3.0</th><td>Media</td><td>0,059</td><td>0,359</td><td>0,418</td><td>0,426</td><td>16,61</td><td>14,32</td><td>30,93</td><td>223,85</td><td>5,4 %</td></tr><tr class="sample"><th scope="row">0.4.0</th><td>1</td><td>0,056</td><td>0,323</td><td>0,379</td><td>0,349</td><td>17,29</td><td>14,31</td><td>31,60</td><td>229,03</td><td>5,3 %</td></tr><tr class="sample"><th scope="row">0.4.0</th><td>2</td><td>0,082</td><td>0,376</td><td>0,457</td><td>0,402</td><td>16,57</td><td>14,34</td><td>30,90</td><td>241,11</td><td>6,4 %</td></tr><tr class="avg"><th scope="row">0.4.0</th><td>Media</td><td>0,069</td><td>0,350</td><td>0,418</td><td>0,376</td><td>16,93</td><td>14,32</td><td>31,25</td><td>235,07</td><td>5,8 %</td></tr><tr class="sample"><th scope="row">0.5.0</th><td>1</td><td>0,030</td><td>0,361</td><td>0,390</td><td>0,346</td><td>16,92</td><td>14,33</td><td>31,26</td><td>230,07</td><td>5,5 %</td></tr><tr class="sample"><th scope="row">0.5.0</th><td>2</td><td>0,041</td><td>0,364</td><td>0,405</td><td>0,338</td><td>16,95</td><td>14,30</td><td>31,25</td><td>240,98</td><td>4,5 %</td></tr><tr class="avg"><th scope="row">0.5.0</th><td>Media</td><td>0,035</td><td>0,362</td><td>0,398</td><td>0,342</td><td>16,94</td><td>14,31</td><td>31,25</td><td>235,53</td><td>5,0 %</td></tr><tr class="sample"><th scope="row">0.6.0</th><td>1</td><td>0,074</td><td>0,338</td><td>0,413</td><td>0,390</td><td>16,85</td><td>14,33</td><td>31,18</td><td>230,28</td><td>5,1 %</td></tr><tr class="sample"><th scope="row">0.6.0</th><td>2</td><td>0,085</td><td>0,320</td><td>0,405</td><td>0,368</td><td>16,84</td><td>14,32</td><td>31,16</td><td>240,89</td><td>4,7 %</td></tr><tr class="avg"><th scope="row">0.6.0</th><td>Media</td><td>0,080</td><td>0,329</td><td>0,409</td><td>0,379</td><td>16,85</td><td>14,32</td><td>31,17</td><td>235,59</td><td>4,9 %</td></tr><tr class="sample"><th scope="row">Local · completo</th><td>1</td><td>0,056</td><td>0,245</td><td>0,301</td><td>0,290</td><td>16,74</td><td>14,28</td><td>31,02</td><td>230,46</td><td>4,9 %</td></tr><tr class="sample"><th scope="row">Local · completo</th><td>2</td><td>0,059</td><td>0,435</td><td>0,494</td><td>0,424</td><td>16,73</td><td>14,28</td><td>31,01</td><td>240,84</td><td>5,5 %</td></tr><tr class="avg"><th scope="row">Local · completo</th><td>Media</td><td>0,058</td><td>0,340</td><td>0,398</td><td>0,357</td><td>16,74</td><td>14,28</td><td>31,02</td><td>235,65</td><td>5,2 %</td></tr><tr class="sample"><th scope="row">Actual · repartido</th><td>1</td><td>0,078</td><td>0,208</td><td>0,286</td><td>0,379</td><td>16,75</td><td>14,27</td><td>31,02</td><td>230,80</td><td>4,7 %</td></tr><tr class="sample"><th scope="row">Actual · repartido</th><td>2</td><td>0,089</td><td>0,260</td><td>0,349</td><td>0,401</td><td>16,73</td><td>14,28</td><td>31,02</td><td>240,58</td><td>5,5 %</td></tr><tr class="avg"><th scope="row">Actual · repartido</th><td>Media</td><td>0,084</td><td>0,234</td><td>0,318</td><td>0,390</td><td>16,74</td><td>14,28</td><td>31,02</td><td>235,69</td><td>5,1 %</td></tr></tbody></table></div></section><section class="table" id="terminal"><h3>Windows Terminal</h3>
+        <div class="scroll" tabindex="0"><table aria-label="Desglose en Windows Terminal">
+        <thead><tr><th rowspan="2" scope="col">Versión</th><th rowspan="2" scope="col">Ronda</th>
+        <th colspan="4" scope="colgroup">CPU del equipo (%)</th><th colspan="4" scope="colgroup">RAM (MiB)</th>
+        <th rowspan="2" scope="col">Carga PC</th></tr>
+        <tr><th scope="col">Proceso</th><th scope="col">Terminal</th><th scope="col">Suma</th><th scope="col">Admin.</th><th scope="col">Proceso</th><th scope="col">Terminal</th><th scope="col">Suma</th><th scope="col">Admin.</th></tr></thead>
+        <tbody><tr class="sample"><th scope="row">0.1.0</th><td>1</td><td>0,052</td><td>0,145</td><td>0,197</td><td>0,409</td><td>7,70</td><td>142,54</td><td>150,24</td><td>234,90</td><td>5,0 %</td></tr><tr class="sample"><th scope="row">0.1.0</th><td>2</td><td>0,041</td><td>0,152</td><td>0,193</td><td>0,368</td><td>7,69</td><td>142,69</td><td>150,38</td><td>235,94</td><td>6,2 %</td></tr><tr class="avg"><th scope="row">0.1.0</th><td>Media</td><td>0,046</td><td>0,149</td><td>0,195</td><td>0,388</td><td>7,69</td><td>142,62</td><td>150,31</td><td>235,42</td><td>5,6 %</td></tr><tr class="sample"><th scope="row">0.2.0</th><td>1</td><td>0,071</td><td>0,175</td><td>0,245</td><td>0,368</td><td>18,37</td><td>142,87</td><td>161,24</td><td>234,36</td><td>5,5 %</td></tr><tr class="sample"><th scope="row">0.2.0</th><td>2</td><td>0,052</td><td>0,130</td><td>0,182</td><td>0,338</td><td>18,35</td><td>143,13</td><td>161,48</td><td>236,26</td><td>3,8 %</td></tr><tr class="avg"><th scope="row">0.2.0</th><td>Media</td><td>0,061</td><td>0,152</td><td>0,214</td><td>0,353</td><td>18,36</td><td>143,00</td><td>161,36</td><td>235,31</td><td>4,7 %</td></tr><tr class="sample"><th scope="row">0.3.0</th><td>1</td><td>0,078</td><td>0,178</td><td>0,256</td><td>0,439</td><td>18,33</td><td>142,87</td><td>161,20</td><td>233,95</td><td>5,3 %</td></tr><tr class="sample"><th scope="row">0.3.0</th><td>2</td><td>0,045</td><td>0,149</td><td>0,193</td><td>0,260</td><td>18,40</td><td>142,73</td><td>161,14</td><td>237,01</td><td>4,8 %</td></tr><tr class="avg"><th scope="row">0.3.0</th><td>Media</td><td>0,061</td><td>0,164</td><td>0,225</td><td>0,349</td><td>18,37</td><td>142,80</td><td>161,17</td><td>235,48</td><td>5,1 %</td></tr><tr class="sample"><th scope="row">0.4.0</th><td>1</td><td>0,056</td><td>0,178</td><td>0,234</td><td>0,342</td><td>18,45</td><td>143,10</td><td>161,55</td><td>233,56</td><td>4,3 %</td></tr><tr class="sample"><th scope="row">0.4.0</th><td>2</td><td>0,071</td><td>0,160</td><td>0,230</td><td>0,342</td><td>18,41</td><td>142,80</td><td>161,21</td><td>237,18</td><td>4,2 %</td></tr><tr class="avg"><th scope="row">0.4.0</th><td>Media</td><td>0,063</td><td>0,169</td><td>0,232</td><td>0,342</td><td>18,43</td><td>142,95</td><td>161,38</td><td>235,37</td><td>4,3 %</td></tr><tr class="sample"><th scope="row">0.5.0</th><td>1</td><td>0,063</td><td>0,182</td><td>0,245</td><td>0,383</td><td>18,75</td><td>142,80</td><td>161,56</td><td>233,11</td><td>4,9 %</td></tr><tr class="sample"><th scope="row">0.5.0</th><td>2</td><td>0,045</td><td>0,152</td><td>0,197</td><td>0,323</td><td>18,72</td><td>142,84</td><td>161,56</td><td>237,54</td><td>5,3 %</td></tr><tr class="avg"><th scope="row">0.5.0</th><td>Media</td><td>0,054</td><td>0,167</td><td>0,221</td><td>0,353</td><td>18,74</td><td>142,82</td><td>161,56</td><td>235,32</td><td>5,1 %</td></tr><tr class="sample"><th scope="row">0.6.0</th><td>1</td><td>0,071</td><td>0,204</td><td>0,275</td><td>0,331</td><td>18,78</td><td>142,98</td><td>161,76</td><td>232,76</td><td>5,0 %</td></tr><tr class="sample"><th scope="row">0.6.0</th><td>2</td><td>0,052</td><td>0,178</td><td>0,230</td><td>0,383</td><td>18,86</td><td>142,75</td><td>161,62</td><td>237,99</td><td>5,2 %</td></tr><tr class="avg"><th scope="row">0.6.0</th><td>Media</td><td>0,061</td><td>0,191</td><td>0,253</td><td>0,357</td><td>18,82</td><td>142,87</td><td>161,69</td><td>235,37</td><td>5,1 %</td></tr><tr class="sample"><th scope="row">Local · completo</th><td>1</td><td>0,082</td><td>0,111</td><td>0,193</td><td>0,338</td><td>18,59</td><td>142,72</td><td>161,31</td><td>232,15</td><td>6,1 %</td></tr><tr class="sample"><th scope="row">Local · completo</th><td>2</td><td>0,056</td><td>0,123</td><td>0,178</td><td>0,323</td><td>18,54</td><td>142,77</td><td>161,31</td><td>238,22</td><td>4,4 %</td></tr><tr class="avg"><th scope="row">Local · completo</th><td>Media</td><td>0,069</td><td>0,117</td><td>0,186</td><td>0,331</td><td>18,56</td><td>142,75</td><td>161,31</td><td>235,19</td><td>5,3 %</td></tr><tr class="sample"><th scope="row">Actual · repartido</th><td>1</td><td>0,037</td><td>0,134</td><td>0,171</td><td>0,335</td><td>18,58</td><td>142,51</td><td>161,09</td><td>231,55</td><td>4,9 %</td></tr><tr class="sample"><th scope="row">Actual · repartido</th><td>2</td><td>0,056</td><td>0,126</td><td>0,182</td><td>0,420</td><td>18,39</td><td>142,70</td><td>161,09</td><td>240,44</td><td>5,6 %</td></tr><tr class="avg"><th scope="row">Actual · repartido</th><td>Media</td><td>0,046</td><td>0,130</td><td>0,177</td><td>0,377</td><td>18,48</td><td>142,61</td><td>161,09</td><td>236,00</td><td>5,3 %</td></tr></tbody></table></div></section>
+<details open><summary>Cómo se hizo la comparación</summary>
+<ul>
+<li>Windows, compilación 26300, 14 procesadores lógicos, 27/12/2026. Dos pasadas en orden inverso y 30 segundos por pareja, con 4 segundos de estabilización tras colocar las ventanas. Un único Taskmon y el Administrador abiertos a la vez. Comprobaciones al inicio y cada 5 segundos de visibilidad, posición y ausencia de solapamiento.</li>
+<li>Vista general de 88 × 30 celdas, intervalo de procesos de un segundo, sin modo fluido ni módulos. GPU habilitada desde la versión 0.2.0. Las dos últimas filas usan el mismo candidato local, con <code>--whole-frames</code> y con el repintado repartido predeterminado.</li>
+<li>CPU por proceso = 100 × incremento del tiempo de CPU dividido por la duración real y por 14. La carga del equipo usa los tiempos del sistema. Los contadores se basan en tiempo de procesador y pueden diferir de la lectura instantánea de Windows.</li>
+<li>La consola clásica incluye conhost. Windows Terminal incluye WindowsTerminal y OpenConsole. Se excluyen el compositor, el consumo de GPU y el proceso de medición de las sumas de cada aplicación. RAM = media de siete muestras del conjunto de trabajo. Puede incluir páginas compartidas contadas en varios procesos.</li>
+<li>Ahorro relativo = 100 × (1 − media de las sumas / media del Administrador de las mismas rondas). Las cifras de CPU y RAM son independientes. Los cálculos usan valores previos al redondeo de pantalla. Es una prueba local con solo dos rondas por caso. La carga, las versiones y los componentes de cada terminal pueden afectar al resultado.</li>
+</ul></details>
+<details><summary>Identificación de los ejecutables</summary><p>HEAD de referencia <code>d8d302f2237bce0c1c0482f3664abc13ff98d039</code> con cambios locales. Huellas SHA256 de los binarios medidos.</p><ul><li>0.1.0 <code>b7d575f8d2498fbd230b46bf6ca46592ccaae56c3d03fae4118283b65356cc74</code></li><li>0.2.0 <code>602a2959f7f5f6b6cc688ab4405ada2ed4d7d004628ac4f56e3e209bd3057071</code></li><li>0.3.0 <code>5298870778f6d64fa0acc0377c8e73f6e9b40e63e65dfb5a60a4f0ff73f075cf</code></li><li>0.4.0 <code>0525b903f06d19dcbd6639e5c419d44b17440ed50bb8d9202ca8cd853eb618b2</code></li><li>0.5.0 <code>67b8075ddcf66c30b2a5d5a3993810cf3de4afd6e1fb80863ca4e474fc7fa5e5</code></li><li>0.6.0 <code>63bdb37370e1319e7cb072e680f8fcb0aca593bc768fd8c9e12127dc6f765aac</code></li><li>Actual · repartido <code>004023df219fdd00abad889e0ed6b39d0697f3ad5bb8f7167a019ad534fb0347</code></li></ul></details>
+</main>
+<script>
+function chartSelection() {
+  const id = location.hash === '#eficiencia' ? 'eficiencia' : 'cpu';
+  if (location.hash === '#datos') return;
+  for (const key of ['cpu', 'eficiencia']) {
+    document.getElementById(key).hidden = key !== id;
+    const link = document.querySelector('nav a[href="#' + key + '"]');
+    if (key === id) link.setAttribute('aria-current','page'); else link.removeAttribute('aria-current');
+  }
+  window.scrollTo(0,0);
+}
+window.addEventListener('hashchange',chartSelection);
+chartSelection();
+</script></body></html>

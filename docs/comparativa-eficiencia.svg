@@ -1,0 +1,186 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="966" viewBox="0 0 1360 966" role="img" aria-labelledby="name detail">
+<title id="name">Ahorro de CPU y RAM · Taskmon</title><desc id="detail">Frente al Administrador de tareas, un valor positivo indica ahorro y uno negativo, mayor consumo. Dos terminales y ocho configuraciones. Las dos últimas filas corresponden al mismo ejecutable local.</desc>
+<g font-family="Segoe UI, Arial, sans-serif" style="font-variant-numeric:tabular-nums">
+<rect x="0.00" y="0" width="1360.00" height="966" rx="0" fill="#0b1423"/>
+<path d="M44 47h10l6-14 8 25 6-16 5 5h9" fill="none" stroke="#58e3bd" stroke-width="3" stroke-linejoin="round"/>
+<text x="102.00" y="52" text-anchor="start" font-size="15" font-weight="700" fill="#58e3bd">TASKMON    /    PRUEBAS DE RENDIMIENTO</text>
+<text x="1314.00" y="52" text-anchor="end" font-size="15" font-weight="600" fill="#b2c2d7">WINDOWS  26300     /     27.12.2026</text>
+<text x="44.00" y="106" text-anchor="start" font-size="39" font-weight="700" fill="#f4f7ff">Ahorro de CPU y RAM</text>
+<text x="45.00" y="141" text-anchor="start" font-size="19" font-weight="400" fill="#b2c2d7">Frente al Administrador de tareas, un valor positivo indica ahorro y uno negativo, mayor consumo.</text>
+<rect x="46.00" y="174" width="24.00" height="10" rx="3" fill="#58e3bd"/>
+<text x="80.00" y="185" text-anchor="start" font-size="17" font-weight="600" fill="#f4f7ff">CPU</text>
+<rect x="156.00" y="174" width="24.00" height="10" rx="3" fill="#a7b6ff"/>
+<text x="190.00" y="185" text-anchor="start" font-size="17" font-weight="600" fill="#f4f7ff">RAM</text>
+<rect x="267.00" y="174" width="24.00" height="10" rx="3" fill="#ffa28a"/>
+<text x="301.00" y="185" text-anchor="start" font-size="17" font-weight="600" fill="#f4f7ff">Mayor consumo</text>
+<text x="1314.00" y="185" text-anchor="end" font-size="17" font-weight="400" fill="#b2c2d7">Media de 2 rondas de 30 s  ·  88 × 30 celdas</text>
+<rect x="30.00" y="207" width="1300.00" height="635" rx="18" fill="#111f32"/>
+<rect x="31.00" y="771" width="1298.00" height="63" rx="9" fill="#133536"/>
+<text x="53.00" y="246" text-anchor="start" font-size="19" font-weight="600" fill="#b2c2d7">Versión</text>
+<text x="53.00" y="332" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.1.0</text>
+<text x="53.00" y="399" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.2.0</text>
+<text x="53.00" y="466" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.3.0</text>
+<text x="53.00" y="533" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.4.0</text>
+<text x="53.00" y="600" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.5.0</text>
+<text x="53.00" y="667" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">0.6.0</text>
+<rect x="51.00" y="696" width="1258.00" height="1" rx="0" fill="#586c88"/>
+<text x="53.00" y="742" text-anchor="start" font-size="18" font-weight="600" fill="#f4f7ff">Local · completo</text>
+<text x="53.00" y="809" text-anchor="start" font-size="18" font-weight="600" fill="#58e3bd">Actual · repartido</text>
+<text x="250.00" y="246" text-anchor="start" font-size="23" font-weight="650" fill="#f4f7ff">Consola clásica</text>
+<rect x="250.00" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="250.00" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">−25 %</text>
+<rect x="330.20" y="292" width="1.50" height="532" rx="0" fill="#657992"/>
+<text x="330.20" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">0 %</text>
+<rect x="410.40" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="410.40" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">25 %</text>
+<rect x="490.60" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="490.60" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">50 %</text>
+<rect x="570.80" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="570.80" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">75 %</text>
+<rect x="651.00" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="651.00" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">100 %</text>
+<g><title>Consola clásica · 0.1.0 · CPU · +8,1 %</title>
+<rect x="330.20" y="309" width="26.09" height="12" rx="3" fill="#58e3bd"/>
+<text x="751.00" y="321" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+8,1 %</text>
+</g>
+<g><title>Consola clásica · 0.1.0 · RAM · +90,3 %</title>
+<rect x="330.20" y="332" width="289.63" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="344" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+90,3 %</text>
+</g>
+<g><title>Consola clásica · 0.2.0 · CPU · +0,4 %</title>
+<rect x="330.20" y="376" width="1.44" height="12" rx="3" fill="#58e3bd"/>
+<text x="751.00" y="388" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+0,4 %</text>
+</g>
+<g><title>Consola clásica · 0.2.0 · RAM · +86,2 %</title>
+<rect x="330.20" y="399" width="276.68" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="411" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+86,2 %</text>
+</g>
+<g><title>Consola clásica · 0.3.0 · CPU · +1,7 %</title>
+<rect x="330.20" y="443" width="5.60" height="12" rx="3" fill="#58e3bd"/>
+<text x="751.00" y="455" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+1,7 %</text>
+</g>
+<g><title>Consola clásica · 0.3.0 · RAM · +86,2 %</title>
+<rect x="330.20" y="466" width="276.48" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="478" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+86,2 %</text>
+</g>
+<g><title>Consola clásica · 0.4.0 · CPU · −11,4 %</title>
+<rect x="293.67" y="510" width="36.53" height="12" rx="3" fill="#ffa28a"/>
+<text x="751.00" y="522" text-anchor="end" font-size="17" font-weight="600" fill="#ffa28a">−11,4 %</text>
+</g>
+<g><title>Consola clásica · 0.4.0 · RAM · +86,7 %</title>
+<rect x="330.20" y="533" width="278.15" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="545" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+86,7 %</text>
+</g>
+<g><title>Consola clásica · 0.5.0 · CPU · −16,3 %</title>
+<rect x="277.90" y="577" width="52.30" height="12" rx="3" fill="#ffa28a"/>
+<text x="751.00" y="589" text-anchor="end" font-size="17" font-weight="600" fill="#ffa28a">−16,3 %</text>
+</g>
+<g><title>Consola clásica · 0.5.0 · RAM · +86,7 %</title>
+<rect x="330.20" y="600" width="278.23" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="612" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+86,7 %</text>
+</g>
+<g><title>Consola clásica · 0.6.0 · CPU · −7,8 %</title>
+<rect x="305.04" y="644" width="25.16" height="12" rx="3" fill="#ffa28a"/>
+<text x="751.00" y="656" text-anchor="end" font-size="17" font-weight="600" fill="#ffa28a">−7,8 %</text>
+</g>
+<g><title>Consola clásica · 0.6.0 · RAM · +86,8 %</title>
+<rect x="330.20" y="667" width="278.35" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="679" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+86,8 %</text>
+</g>
+<g><title>Consola clásica · Local · completo · CPU · −11,5 %</title>
+<rect x="293.44" y="719" width="36.76" height="12" rx="3" fill="#ffa28a"/>
+<text x="751.00" y="731" text-anchor="end" font-size="17" font-weight="600" fill="#ffa28a">−11,5 %</text>
+</g>
+<g><title>Consola clásica · Local · completo · RAM · +86,8 %</title>
+<rect x="330.20" y="742" width="278.58" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="754" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+86,8 %</text>
+</g>
+<g><title>Consola clásica · Actual · repartido · CPU · +18,6 %</title>
+<rect x="330.20" y="786" width="59.58" height="12" rx="3" fill="#58e3bd"/>
+<text x="751.00" y="798" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+18,6 %</text>
+</g>
+<g><title>Consola clásica · Actual · repartido · RAM · +86,8 %</title>
+<rect x="330.20" y="809" width="278.58" height="12" rx="3" fill="#a7b6ff"/>
+<text x="751.00" y="821" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+86,8 %</text>
+</g>
+<text x="795.00" y="246" text-anchor="start" font-size="23" font-weight="650" fill="#f4f7ff">Windows Terminal</text>
+<rect x="795.00" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="795.00" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">−25 %</text>
+<rect x="875.20" y="292" width="1.50" height="532" rx="0" fill="#657992"/>
+<text x="875.20" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">0 %</text>
+<rect x="955.40" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="955.40" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">25 %</text>
+<rect x="1035.60" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="1035.60" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">50 %</text>
+<rect x="1115.80" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="1115.80" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">75 %</text>
+<rect x="1196.00" y="292" width="1.00" height="532" rx="0" fill="#304057"/>
+<text x="1196.00" y="278" text-anchor="middle" font-size="14" font-weight="500" fill="#b2c2d7">100 %</text>
+<g><title>Windows Terminal · 0.1.0 · CPU · +49,8 %</title>
+<rect x="875.20" y="309" width="159.63" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="321" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+49,8 %</text>
+</g>
+<g><title>Windows Terminal · 0.1.0 · RAM · +36,2 %</title>
+<rect x="875.20" y="332" width="115.98" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="344" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+36,2 %</text>
+</g>
+<g><title>Windows Terminal · 0.2.0 · CPU · +39,5 %</title>
+<rect x="875.20" y="376" width="126.63" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="388" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+39,5 %</text>
+</g>
+<g><title>Windows Terminal · 0.2.0 · RAM · +31,4 %</title>
+<rect x="875.20" y="399" width="100.82" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="411" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+31,4 %</text>
+</g>
+<g><title>Windows Terminal · 0.3.0 · CPU · +35,6 %</title>
+<rect x="875.20" y="443" width="114.33" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="455" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+35,6 %</text>
+</g>
+<g><title>Windows Terminal · 0.3.0 · RAM · +31,6 %</title>
+<rect x="875.20" y="466" width="101.24" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="478" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+31,6 %</text>
+</g>
+<g><title>Windows Terminal · 0.4.0 · CPU · +32,1 %</title>
+<rect x="875.20" y="510" width="102.87" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="522" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+32,1 %</text>
+</g>
+<g><title>Windows Terminal · 0.4.0 · RAM · +31,4 %</title>
+<rect x="875.20" y="533" width="100.85" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="545" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+31,4 %</text>
+</g>
+<g><title>Windows Terminal · 0.5.0 · CPU · +37,4 %</title>
+<rect x="875.20" y="577" width="119.88" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="589" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+37,4 %</text>
+</g>
+<g><title>Windows Terminal · 0.5.0 · RAM · +31,3 %</title>
+<rect x="875.20" y="600" width="100.56" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="612" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+31,3 %</text>
+</g>
+<g><title>Windows Terminal · 0.6.0 · CPU · +29,2 %</title>
+<rect x="875.20" y="644" width="93.57" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="656" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+29,2 %</text>
+</g>
+<g><title>Windows Terminal · 0.6.0 · RAM · +31,3 %</title>
+<rect x="875.20" y="667" width="100.43" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="679" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+31,3 %</text>
+</g>
+<g><title>Windows Terminal · Local · completo · CPU · +43,8 %</title>
+<rect x="875.20" y="719" width="140.58" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="731" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+43,8 %</text>
+</g>
+<g><title>Windows Terminal · Local · completo · RAM · +31,4 %</title>
+<rect x="875.20" y="742" width="100.77" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="754" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+31,4 %</text>
+</g>
+<g><title>Windows Terminal · Actual · repartido · CPU · +53,2 %</title>
+<rect x="875.20" y="786" width="170.67" height="12" rx="3" fill="#58e3bd"/>
+<text x="1296.00" y="798" text-anchor="end" font-size="17" font-weight="600" fill="#58e3bd">+53,2 %</text>
+</g>
+<g><title>Windows Terminal · Actual · repartido · RAM · +31,7 %</title>
+<rect x="875.20" y="809" width="101.82" height="12" rx="3" fill="#a7b6ff"/>
+<text x="1296.00" y="821" text-anchor="end" font-size="17" font-weight="600" fill="#a7b6ff">+31,7 %</text>
+</g>
+<text x="45.00" y="879" text-anchor="start" font-size="17" font-weight="400" fill="#b2c2d7">La 0.1.0 aún no medía la GPU. Desde la 0.2.0 se activó la medición de GPU. Los módulos opcionales quedaron desactivados.</text>
+<text x="45.00" y="908" text-anchor="start" font-size="17" font-weight="400" fill="#b2c2d7">Las dos filas locales usan el mismo binario. «Completo» actualiza toda la interfaz y «repartido» alterna gráficas y lista.</text>
+<text x="45.00" y="937" text-anchor="start" font-size="16" font-weight="400" fill="#b2c2d7">Ahorro = 100 × (1 − media de Taskmon con terminal / media del Administrador). RAM medida como conjunto de trabajo.</text>
+</g></svg>

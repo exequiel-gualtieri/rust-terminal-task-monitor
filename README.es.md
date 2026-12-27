@@ -14,13 +14,13 @@
 
 - **Pensado para verse.** Las gráficas se mueven, las barras crecen y bajan, y el color dice qué va cargado antes de leer un número.
 - **Detallado.** 2x4 puntos por carácter, con CPU y RAM leídas cuatro veces por segundo, y la GPU dos.
-- **Prudente.** Solo lectura: no cierra procesos ajenos ni solicita permisos de administrador. No hay conexiones en segundo plano ni telemetría; solo descarga un módulo oficial cuando lo solicitas.
+- **Prudente.** Solo lectura: no cierra procesos ajenos ni solicita permisos de administrador. Sin telemetría, y solo usa la red cuando descargas un módulo opcional.
 - **Sin dependencias de terceros.** Rust y las funciones de Windows.
 
 ## Instalar
-Objetivo Windows 10/11 x64 (pendiente validación en un equipo Windows 10 real). Descarga el ejecutable portable de la [0.6.0 de prueba](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/tag/v0.6.0) y ábrelo. La [última versión estable](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/latest) sigue disponible en ZIP. Para verlo en español, abre Ajustes (S). El ejecutable no tiene firma Authenticode; Windows puede mostrar un aviso.
+Descarga el `.zip` de la [última versión](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/latest), extráelo y abre `taskmon.exe`. Para Windows 10 y 11 de 64 bits, aunque solo se ha probado en Windows 11. El programa no está firmado, así que Windows puede mostrar un aviso la primera vez. Para verlo en español, abre Ajustes (`S`).
 
-Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior: `cargo build --release`.
+Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior. Clona con `git clone --recurse-submodules` y ejecuta `cargo build --release`.
 
 ## Usar
 | Tecla | Acción |
@@ -31,7 +31,8 @@ Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior: `cargo bui
 | `+` `-` | Ver menos o más tiempo |
 | `S` | Panel lateral de ajustes (pantalla completa en ventanas estrechas). Flechas o clics; `S` o `Esc` lo cierran |
 | `V` | Alternar vista simple (CPU y RAM) y completa (con GPU); desactiva también su muestreo |
-| `Espacio` | Pausar |
+| `I`, o clic en la gráfica de CPU | Cada procesador lógico, velocidad, cachés y tiempo activo |
+| `Espacio` | Pausar. También deja de leer |
 | `A` | Solo ASCII |
 | `Q` `Esc` `Ctrl+C` | Salir |
 
@@ -39,24 +40,27 @@ Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior: `cargo bui
 
 `--smooth` mantiene siempre 30 fotogramas por segundo, con cerca del doble de CPU. El resto de opciones, con `--help`.
 
-### Módulos opcionales (0.6.0 de prueba)
+### Módulos opcionales
+La actividad de disco y red va en dos programas aparte, para que quien no la quiera no cargue con ella. En Ajustes (`S`), elige uno y *Descargar*. Están en [su propio repositorio](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules), que es un submódulo Git de este (`modules-src`).
 
-En Ajustes (S), selecciona Disco o Red y Descargar. La barra refleja los bytes recibidos. Los módulos tienen sus propias publicaciones en el [repositorio independiente de módulos](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules), vinculado como submódulo Git. El núcleo verifica la firma del catálogo de protocolo 1 con una clave pública integrada y comprueba SHA-256 antes de instalar y activar. No hay conexiones en segundo plano. Los colectores se detienen al desactivarlos; elige Desinstalar para retirar sus archivos y Descargar para obtener la versión compatible vigente. GPU sigue integrada. Sin informes, captura de tráfico ni permisos elevados.
-
-La publicación principal solo contiene el EXE portable. Los módulos llevan versiones independientes. La 0.5.0 conserva sus archivos originales y no consume el nuevo catálogo. Las mediciones siguientes corresponden a la 0.5.0, no a una nueva medición de la 0.6.0.
+Antes de instalar un módulo, el programa comprueba la firma del catálogo oficial y el SHA-256 del archivo, y vuelve a comprobar el archivo cada vez que lo arranca. Los módulos solo leen contadores, no piden permisos y se detienen al desactivarlos. Para actualizar uno, quítalo y descárgalo de nuevo. Nada se descarga por su cuenta.
 
 ## Comparado con el Administrador de tareas
 
-Versión candidata 0.5.0 (`module-preview`, sin descargas durante la medición), dos rondas emparejadas de 30 segundos por modo, el 27 de diciembre de 2026:
+El 27 de diciembre de 2026 probamos una **compilación local previa a la 0.7.0**. En cada fila comparamos Taskmon y su terminal con el Administrador de tareas abierto al mismo tiempo.
 
-| Configuración | RAM Taskmon | RAM Administrador | Ahorro RAM | CPU Taskmon¹ | CPU Administrador¹ | Ahorro CPU |
-|---|---:|---:|---:|---:|---:|---:|
-| Núcleo (CPU/RAM/GPU) | 32,9 MiB | 217,7 MiB | 84,9 % | 17,16 % | 19,52 % | 12,1 % |
-| Disco y Red activos | 49,1 MiB | 218,4 MiB | 77,5 % | 16,25 % | 19,57 % | 17,0 % |
+| Terminal | CPU de Taskmon con terminal | CPU del Administrador | RAM de Taskmon con terminal | RAM del Administrador |
+|---|---:|---:|---:|---:|
+| Windows Terminal | 0,177 % | 0,377 % | 161,1 MiB | 236,0 MiB |
+| Consola clásica | 0,318 % | 0,390 % | 31,0 MiB | 235,7 MiB |
 
-¹ Porcentaje de un procesador lógico. Taskmon incluye su consola y los dos procesos de módulos cuando están activos; la RAM es el conjunto de trabajo medio sumado (puede contar páginas compartidas dos veces). Un PC con 14 procesadores lógicos, GPU activa, 15 FPS en reposo y Administrador de tareas abierto simultáneamente. La carga de fondo varió: son mediciones separadas, no demuestran que los módulos reduzcan CPU. No hay equivalencia de funciones ni se midió el compositor ni el trabajo de la GPU. Se puede reproducir con `tools\measure-modules.ps1` y los binarios candidatos con hashes fijados.
+**Cómo lo medimos.** Hicimos dos rondas de 30 segundos por caso en un solo PC con Windows. Invertimos el orden en la segunda pasada. Ambas ventanas permanecieron visibles, sin solaparse. Usamos la vista general de 88 × 30 celdas, con monitorización de GPU, sin módulos y con una lectura de procesos por segundo.
 
-Todos los resultados, también los que gana el Administrador de tareas: [docs/benchmarks.md](docs/benchmarks.md) (en inglés).
+- **CPU del equipo.** El 100 % equivale a los 14 procesadores lógicos del PC. Dividimos el tiempo de CPU consumido entre la duración real de la ronda y entre 14, y multiplicamos por 100.
+- **RAM.** Promediamos siete muestras del conjunto de trabajo por ronda, una cada cinco segundos desde el inicio. La suma puede contar páginas compartidas más de una vez.
+- **Alcance.** Sumamos a Taskmon el consumo de `conhost` o el de una sesión nueva de Windows Terminal con `OpenConsole`. Excluimos el trabajo de la GPU y del compositor del escritorio. Las cifras son medias de las dos rondas. No probamos a pantalla completa.
+
+El Administrador de tareas ofrece más funciones. Consulta el [método y los resultados por versión](docs/benchmarks.md) (en inglés) y los [datos por ronda con las huellas SHA256](docs/desktop-benchmark.json).
 
 ## Licencia
 Copyright © 2026 Exequiel Gualtieri. [AGPL-3.0-only](LICENSE), con las condiciones adicionales de [NOTICE](NOTICE): conservar la autoría, indicar que una versión está modificada y darle otro nombre.

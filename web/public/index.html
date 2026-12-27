@@ -52,22 +52,24 @@
       <h2 id="probar" class="visually-hidden">Try it here</h2>
       <div id="panel" class="panel" tabindex="0" role="application" aria-label="Demo panel" aria-describedby="panel-ayuda">
         <canvas id="pantalla" aria-hidden="true"></canvas>
-        <noscript><img src="/demo.png" alt="The panel: CPU and RAM graphs above a process list with colored bars" width="990" height="540"></noscript>
+        <noscript><img src="/demo.png" alt="The panel: CPU, GPU and RAM graphs above a process list with colored bars" width="990" height="540"></noscript>
       </div>
       <div class="controls" id="controles" hidden>
         <button type="button" class="button" data-burst>Open compiler.exe</button>
         <div class="keys" role="group" aria-label="Panel keys">
           <button type="button" data-key="c"><kbd>C</kbd> CPU</button>
+          <button type="button" data-key="g"><kbd>G</kbd> GPU</button>
           <button type="button" data-key="m"><kbd>M</kbd> RAM</button>
           <button type="button" data-key="n"><kbd>N</kbd> Name</button>
           <button type="button" data-key="d"><kbd>D</kbd> Detail</button>
+          <button type="button" data-key="s"><kbd>S</kbd> Settings</button>
           <button type="button" data-key="a"><kbd>A</kbd> ASCII</button>
           <button type="button" data-key="+" aria-label="Plus, show less time"><kbd>+</kbd></button>
           <button type="button" data-key="-" aria-label="Minus, show more time"><kbd>-</kbd></button>
           <button type="button" id="pausa" aria-pressed="false"><kbd>Space</kbd> <span>Pause</span></button>
         </div>
       </div>
-      <p class="note" id="panel-ayuda">This is the real program running in your browser, with made-up processes: it reads nothing from your computer. The Windows and light themes alternate with the simple view. Interacting stops automatic changes. Press S for settings and V to toggle the GPU.</p>
+      <p class="note" id="panel-ayuda">This is the real program running in your browser, with made-up processes: it reads nothing from your computer. The themes and the simple view take turns until you touch it. Click the panel to use the arrows, the wheel and the keys.</p>
       <p class="visually-hidden" id="aviso" role="status"></p>
     </div>
   </section>
@@ -98,7 +100,7 @@
     <dl>
       <div><dt>It never ends processes</dt><dd>It does not pause or change them either. No key can break anything.</dd></div>
       <div><dt>It never asks for administrator rights</dt><dd>It reads what any Windows user can already see.</dd></div>
-      <div><dt>It connects to nothing</dt><dd>No network, no telemetry and no files saved to disk.</dd></div>
+      <div><dt>It connects only if you ask</dt><dd>No telemetry. It uses the network only to download the optional <a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules">disk and network modules</a>, and checks their signature first. Besides them, it only writes your settings, in <code>taskmon.ini</code>.</dd></div>
       <div><dt>It has no dependencies</dt><dd>Rust and the Windows API. All the code is in the repository for you to read.</dd></div>
     </dl>
   </section>
@@ -106,14 +108,44 @@
   <section class="versus" aria-labelledby="versus-titulo">
     <div class="wrap">
       <h2 id="versus-titulo">Compared with Task Manager</h2>
-      <table>
-        <thead><tr><td></td><th scope="col">Memory</th><th scope="col">CPU, share of one core</th></tr></thead>
+      <p class="lead">We tested a local build made before the 0.7.0 release on one PC. We measured Taskmon and its terminal alongside Task Manager. Each pair shows the average of two 30-second rounds.</p>
+      <details>
+        <summary>How we measured CPU and memory</summary>
+        <p>On December 27, 2026, we used a Windows PC with 14 logical processors. We kept both windows visible side by side without overlap. Taskmon showed its 88 × 30 cell overview with GPU monitoring on, modules off and one process sample per second. We reversed the test order on the second pass.</p>
+        <p><strong>Whole-PC CPU.</strong> 100% represents the entire PC. We divided the CPU time used during each round by the actual elapsed time and by 14, then multiplied by 100.</p>
+        <p><strong>Memory.</strong> We sampled resident memory (working set) every five seconds from the start through second 30. We report the average of those seven samples in MiB. Adding processes can count shared pages more than once.</p>
+        <p><strong>Savings.</strong> We divided the average for Taskmon and its terminal by the Task Manager average for the same rounds. We subtracted that ratio from 1 and multiplied by 100. We calculated CPU and memory savings separately before rounding.</p>
+        <p>We included conhost for the classic console and both WindowsTerminal and OpenConsole for a fresh Windows Terminal session. We excluded GPU work and desktop compositing. We did not test full screen. Other PCs may give different results.</p>
+      </details>
+      <table aria-labelledby="versus-titulo">
+        <caption>Bars range from 0 to 240 MiB of memory and from 0 to 0.4% of whole-PC CPU.</caption>
+        <thead><tr><th scope="col">Application</th><th scope="col">Memory</th><th scope="col">Whole-PC CPU</th></tr></thead>
         <tbody>
-          <tr><th scope="row">This monitor, with its console</th><td>24 MB <meter min="0" max="230" value="24">24 of 230 MB</meter></td><td>5.0 to 5.6% <meter min="0" max="9.5" value="5.3">5.3%</meter></td></tr>
-          <tr><th scope="row">Windows Task Manager</th><td>230 MB <meter min="0" max="230" value="230">230 MB</meter></td><td>8.6 to 9.5% <meter min="0" max="9.5" value="9.05">9%</meter></td></tr>
+          <tr>
+            <th scope="row">Taskmon + Windows Terminal</th>
+            <td><span class="metric">Memory </span>161.1 MiB<meter aria-hidden="true" min="0" max="240" value="161.1"></meter></td>
+            <td><span class="metric">Whole-PC CPU </span>0.177%<meter aria-hidden="true" min="0" max="0.4" value="0.177"></meter></td>
+          </tr>
+          <tr>
+            <th scope="row">Task Manager<span class="visually-hidden"> (Windows Terminal)</span></th>
+            <td><span class="metric">Memory </span>236.0 MiB<meter aria-hidden="true" min="0" max="240" value="236.0"></meter></td>
+            <td><span class="metric">Whole-PC CPU </span>0.377%<meter aria-hidden="true" min="0" max="0.4" value="0.377"></meter></td>
+          </tr>
+        </tbody>
+        <tbody>
+          <tr>
+            <th scope="row">Taskmon + classic console</th>
+            <td><span class="metric">Memory </span>31.0 MiB<meter aria-hidden="true" min="0" max="240" value="31.0"></meter></td>
+            <td><span class="metric">Whole-PC CPU </span>0.318%<meter aria-hidden="true" min="0" max="0.4" value="0.318"></meter></td>
+          </tr>
+          <tr>
+            <th scope="row">Task Manager<span class="visually-hidden"> (classic console)</span></th>
+            <td><span class="metric">Memory </span>235.7 MiB<meter aria-hidden="true" min="0" max="240" value="235.7"></meter></td>
+            <td><span class="metric">Whole-PC CPU </span>0.390%<meter aria-hidden="true" min="0" max="0.4" value="0.390"></meter></td>
+          </tr>
         </tbody>
       </table>
-      <p class="note">Measured on a single PC with both open at once, in the classic console and without counting the GPU. Task Manager does much more, and results change from one computer to another. See <a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/blob/main/docs/benchmarks.md">all the results</a>, including the ones where Task Manager wins.</p>
+      <p class="note">Task Manager provides additional features. See the <a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/blob/main/docs/benchmarks.md">method and results by version</a> or the <a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/blob/main/docs/desktop-benchmark.json">individual rounds (JSON)</a>.</p>
     </div>
   </section>
 
@@ -130,7 +162,7 @@
         <div>
           <h3>Build</h3>
           <p>With <a href="https://rustup.rs">Rust</a> 1.82 or later:</p>
-          <pre id="comandos" tabindex="0"><code>git clone https://github.com/exequiel-gualtieri/rust-terminal-task-monitor.git
+          <pre id="comandos" tabindex="0"><code>git clone --recurse-submodules https://github.com/exequiel-gualtieri/rust-terminal-task-monitor.git
 cd rust-terminal-task-monitor
 cargo build --release
 .\target\release\taskmon.exe</code></pre>

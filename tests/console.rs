@@ -132,6 +132,33 @@ impl Drop for Session {
     // SAFETY: handles owned by this session.
     fn drop(&mut self) { unsafe { TerminateProcess(self.process.process, 1); for h in [self.process.process, self.process.thread, self.input, self.output] { CloseHandle(h); } FreeConsole(); } }
 }
+#[repr(C)] struct ProcessEntry {
+    size:u32,usage:u32,pid:u32,heap:usize,module:u32,threads:u32,parent:u32,priority:i32,flags:u32,exe:[u16;260]
+}
+#[link(name="kernel32")]
+extern "system" {
+    fn CreateToolhelp32Snapshot(flags:u32,pid:u32)->Handle;
+    fn Process32FirstW(snapshot:Handle,entry:*mut ProcessEntry)->i32;
+    fn Process32NextW(snapshot:Handle,entry:*mut ProcessEntry)->i32;
+}
+fn module_children(pid:u32)->usize{
+    let snap=unsafe{CreateToolhelp32Snapshot(2,0)};
+    assert_ne!(snap as isize,-1);let mut entry:ProcessEntry=unsafe{std::mem::zeroed()};entry.size=std::mem::size_of::<ProcessEntry>() as u32;
+    let mut count=0;let mut ok=unsafe{Process32FirstW(snap,&mut entry)};
+    while ok!=0{
+        if entry.parent==pid{
+            let end=entry.exe.iter().position(|v|*v==0).unwrap_or(entry.exe.len());
+            let name=String::from_utf16_lossy(&entry.exe[..end]);
+            if name.starts_with("taskmon-module-"){count+=1;}
+        }
+        ok=unsafe{Process32NextW(snap,&mut entry)};
+    }
+    unsafe{CloseHandle(snap)};count
+}
+fn wait_children(pid:u32,want:usize){
+    let end=Instant::now()+Duration::from_secs(8);
+    while module_children(pid)!=want{assert!(Instant::now()<end,"expected {want} module children");std::thread::sleep(Duration::from_millis(100));}
+}
 fn header(rows: &[String]) -> Option<(usize, &String)> { rows.iter().enumerate().find(|(_, r)| r.contains("PROCESS (") && r.contains("PID")) }
 fn column(row: &str, name: &str) -> usize { row[..row.find(name).unwrap()].chars().count() }
 fn first_pid(rows: &[String]) -> Option<u32> {
@@ -250,7 +277,7 @@ fn real_module_download_and_activation() {
     println!("no startup downloads; both modules streamed, verified, installed, activated, sampled and disabled");
 }
 
-/// Explicit network-enabled smoke test of the actual public, signed independent releases.
+/// Explicit network-enabled smoke test of actual signed releases and the new UI.
 #[test]
 #[ignore = "requires official module catalog network access"]
 fn public_module_catalog_download(){
@@ -263,20 +290,36 @@ fn public_module_catalog_download(){
     let down=||s.key(0x28,0,0x100);let enter=||s.key(0x0d,13,0);let settings=||s.key(0x53,b's'.into(),0);
     s.wait("first sample",|r|header(r).is_some_and(|(_,h)|!h.contains("PROCESS (0)")));
     assert!(!dir.join("modules").exists());
-    settings();s.wait("module drawer",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Download")));
-    for _ in 0..7{down();}enter();
-    s.wait("public disk installed",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Activate")));
+    s.mouse(3,3,1,0);s.mouse(3,3,0,0);
+    s.wait("real CPU logical graphs",|r|r.iter().any(|r|r.contains("CPU | DETAIL"))&&r.iter().any(|r|r.contains("Logical processors"))&&r.iter().any(|r|r.contains("CPU 01")));
+    s.key(0x1b,27,0);s.wait("back to processes",|r|header(r).is_some());
+    settings();s.wait("module drawer",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Download"))&&r.iter().any(|r|r.contains("Refresh module list")));
+    for _ in 0..9{down();}enter();
+    s.wait("verified live catalog",|r|r.iter().any(|r|r.contains("2 verified")&&r.contains("No updates")));
+    assert!(!dir.join("modules").exists(),"refresh must not download modules");
+    s.key(0x26,0,0x100);s.key(0x26,0,0x100);enter();
+    s.wait("public disk auto active",|r|r.iter().any(|r|r.contains("Monitor disk")&&r.contains("On")));
     assert!(dir.join("modules/taskmon-module-disk.exe").is_file());assert!(dir.join("modules/disk.catalog").is_file());
-    enter();s.wait("disk active",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Deactivate")));
-    down();enter();s.wait("public network installed",|r|r.iter().any(|r|r.contains("Network")&&r.contains("Activate")));
+    down();enter();
+    s.wait("public network auto active",|r|r.iter().any(|r|r.contains("Monitor network")&&r.contains("On")));
     assert!(dir.join("modules/taskmon-module-network.exe").is_file());assert!(dir.join("modules/network.catalog").is_file());
-    enter();s.wait("network active",|r|r.iter().any(|r|r.contains("Network")&&r.contains("Deactivate")));
     settings();s.wait("real samples",|r|r.iter().any(|l|l.contains("DISK")&&l.contains("Read:"))&&r.iter().any(|l|l.contains("NETWORK")&&l.contains("Down:")));
-    settings();for _ in 0..9{down();}enter();
+    wait_children(s.process.pid,2);
+    s.key(0x20,32,0);wait_children(s.process.pid,0);
+    let paused=s.rows();std::thread::sleep(Duration::from_millis(1100));
+    let now=s.rows();
+    assert_eq!(paused.iter().filter(|l|l.contains("DISK")||l.contains("NETWORK")).collect::<Vec<_>>(),now.iter().filter(|l|l.contains("DISK")||l.contains("NETWORK")).collect::<Vec<_>>());
+    s.key(0x20,32,0);wait_children(s.process.pid,2);
+    s.wait("samples resume",|r|r.iter().any(|l|l.contains("DISK")&&l.contains("Read:"))&&r.iter().any(|l|l.contains("NETWORK")&&l.contains("Down:")));
+    settings();for _ in 0..7{down();}s.key(0x20,32,0);
+    s.wait("disk stopped",|r|r.iter().any(|r|r.contains("Monitor disk")&&r.contains("Off")));
+    enter();s.wait("disk restarted",|r|r.iter().any(|r|r.contains("Monitor disk")&&r.contains("On")));
+    s.key(0x2e,0,0x100);
     s.wait("disk uninstalled",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Download")));
     assert!(!dir.join("modules/taskmon-module-disk.exe").exists());assert!(!dir.join("modules/disk.catalog").exists());
-    down();enter();s.wait("network uninstalled",|r|r.iter().any(|r|r.contains("Network")&&r.contains("Download")));
+    s.key(0x26,0,0x100);s.key(0x58,b'x'.into(),0);
+    s.wait("network uninstalled",|r|r.iter().any(|r|r.contains("Network")&&r.contains("Download")));
     assert!(!dir.join("modules/taskmon-module-network.exe").exists());assert!(!dir.join("modules/network.catalog").exists());
     s.key(0x51,b'q'.into(),0);s.assert_clean_exit("public module test quit");drop(s);
-    println!("Both real GitHub modules authenticated, downloaded, activated and uninstalled. Test sandbox: {}",dir.display());
+    println!("Actual CPU graphs, both signed modules auto-activated, toggled and uninstalled. Test sandbox: {}",dir.display());
 }

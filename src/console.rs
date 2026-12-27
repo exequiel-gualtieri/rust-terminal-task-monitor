@@ -52,7 +52,7 @@ unsafe extern "system" fn on_signal(kind: u32) -> i32 {
     1
 }
 
-pub struct Console { input: Handle, output: Handle, old_in: u32, old_out: u32, wheel: i32, buttons: u32 }
+pub struct Console { input: Handle, output: Handle, old_in: u32, old_out: u32, wheel: i32, buttons: u32, utf16:Vec<u16> }
 impl Console {
     /// None if the input or output is not a console with VT support.
     pub fn open() -> Option<Self> {
@@ -66,7 +66,7 @@ impl Console {
             // WINDOW_INPUT | MOUSE_INPUT | EXTENDED_FLAGS: no quick edit, which freezes the output on click.
             if SetConsoleMode(input, 0x8 | 0x10 | 0x80) == 0 { SetConsoleMode(output, old_out); return None; }
             SetConsoleCtrlHandler(Some(on_signal), 1);
-            let mut console = Self { input, output, old_in, old_out, wheel: 0, buttons: 0 };
+            let mut console = Self { input, output, old_in, old_out, wheel: 0, buttons: 0, utf16:Vec::new() };
             console.write("\x1b[?1049h\x1b[?25l\x1b[2J");
             Some(console)
         }
@@ -103,8 +103,9 @@ impl Console {
         (w.clamp(1, 1000) as usize, h.clamp(1, 500) as usize)
     }
     pub fn write(&mut self, text: &str) -> bool {
-        let units: Vec<u16> = text.encode_utf16().collect();
-        let mut rest = &units[..];
+        if text.is_empty(){return true}
+        self.utf16.clear();self.utf16.extend(text.encode_utf16());
+        let mut rest=&self.utf16[..];
         while !rest.is_empty() {
             let (n, mut done) = (rest.len().min(16_000), 0);
             // SAFETY: `n` never exceeds the length of the buffer, which is alive during the call.
@@ -113,16 +114,15 @@ impl Console {
         }
         true
     }
-    pub fn read(&mut self, out: &mut Vec<Input>) {
-        if INTERRUPTED.load(Ordering::Acquire) { out.push(Input::Quit); return; }
-        let mut info = ScreenInfo::default();
+    pub fn read(&mut self,out:&mut Vec<Input>)->bool {
+        if INTERRUPTED.load(Ordering::Acquire){out.push(Input::Quit);return false}
+        let mut resized=false;
         // SAFETY: reads only after confirming there are events, so it never blocks; `kind` says which field is valid.
         unsafe {
-            GetConsoleScreenBufferInfo(self.output, &mut info);
             let mut record: InputRecord = std::mem::zeroed();
             let (mut pending, mut read) = (0, 0);
             while PeekConsoleInputW(self.input, &mut record, 1, &mut pending) != 0 && pending > 0 {
-                if ReadConsoleInputW(self.input, &mut record, 1, &mut read) == 0 || read == 0 { return; }
+                if ReadConsoleInputW(self.input, &mut record, 1, &mut read)==0||read==0{return resized}
                 match record.kind {
                     1 if record.event.key.down != 0 => {
                         let key = record.event.key;
@@ -139,14 +139,19 @@ impl Console {
                         } else {
                             let pressed = m.buttons & 1 != 0 && self.buttons & 1 == 0;
                             self.buttons = m.buttons;
-                            let (x, y) = (m.at.x - info.window.left, m.at.y - info.window.top);
-                            if pressed && x >= 0 && y >= 0 { out.push(Input::Click(x as usize, y as usize)); }
+                            if pressed{
+                                let mut info=ScreenInfo::default();GetConsoleScreenBufferInfo(self.output,&mut info);
+                                let (x,y)=(m.at.x-info.window.left,m.at.y-info.window.top);
+                                if x>=0&&y>=0{out.push(Input::Click(x as usize,y as usize));}
+                            }
                         }
                     }
-                    _ => {}
+                    4=>resized=true,
+                    _=>{}
                 }
             }
         }
+        resized
     }
 }
 impl Drop for Console {
@@ -159,7 +164,7 @@ impl Drop for Console {
 fn translate(vk: u16, ch: u16, control: u32) -> Option<Input> {
     Some(match vk {
         0x26 => Input::Up, 0x28 => Input::Down, 0x21 => Input::PageUp, 0x22 => Input::PageDown,
-        0x24 => Input::Home, 0x23 => Input::End, 0x25 => Input::Left, 0x27 => Input::Right, 0x0d => Input::Enter, 0x1b => Input::Escape,
+        0x24 => Input::Home, 0x23 => Input::End, 0x25 => Input::Left, 0x27 => Input::Right, 0x0d => Input::Enter, 0x1b => Input::Escape, 0x2e => Input::Delete,
         0x43 if control & 0xc != 0 => Input::Quit, // Ctrl+C arrives as a key so the console can be restored
         _ if ch >= 32 => Input::Char(char::from_u32(u32::from(ch))?),
         _ => return None,

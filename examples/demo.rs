@@ -40,7 +40,7 @@ fn main() -> std::io::Result<()> {
     // Second of the tour, key and repetitions.
     let mut script = vec![(5.0, Input::Down, 3), (7.0, Input::Char('g'), 1), (8.4, Input::Char('m'), 1), (9.4, Input::Wheel(2), 1), (10.2, Input::Home, 1),
         (10.8, Input::Char('c'), 1), (12.3, Input::Char('d'), 1), (13.6, Input::Char('a'), 1), (14.9, Input::Char('a'), 1),
-        (15.4, Input::Char('s'), 1), (15.9, Input::Down, 1), (16.4, Input::Right, 1), (17.4, Input::Right, 1), (18.4, Input::Right, 1), (19.4, Input::Right, 1), (20.2, Input::Char('s'), 1)];
+        (15.4, Input::Char('s'), 1), (15.9, Input::Down, 1), (16.4, Input::Right, 1), (17.3, Input::Right, 1), (18.2, Input::Right, 1), (19.1, Input::Right, 1), (20.0, Input::Right, 1), (20.6, Input::Char('s'), 1)];
     let start = Instant::now();
     for frame in 0..(WARM_UP + LENGTH) * FPS {
         let t = frame as f64 / FPS as f64;

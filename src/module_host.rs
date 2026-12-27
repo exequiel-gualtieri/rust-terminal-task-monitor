@@ -1,7 +1,8 @@
 //! Owns the optional module lifecycle. No network or child process until requested.
 use crate::module_download::{download, sha256_file};
 use crate::settings::{ModuleKind, Settings};
-use crate::tui::{ModuleStatus, ModuleView};
+use crate::tui::{CatalogView, ModuleStatus, ModuleView};
+use crate::catalog_refresh;
 use std::{fs, io::{Read, BufReader}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{Arc, Mutex}, thread, time::{Duration, Instant}};
 use std::os::windows::{fs::{MetadataExt,OpenOptionsExt},process::CommandExt};
 const REPARSE: u32=0x400;
@@ -58,7 +59,7 @@ fn reader(kind:ModuleKind,mut input:impl Read,slot:Arc<Mutex<Reading>>){
 }
 struct Running{child:Child,reading:Arc<Mutex<Reading>>,started:Instant}
 impl Drop for Running{fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();}}
-struct Slot{kind:ModuleKind,path:PathBuf,expected:Option<String>,installed:bool,state:ModuleView,download:Option<Arc<Mutex<ModuleStatus>>>,running:Option<Running>}
+struct Slot{kind:ModuleKind,path:PathBuf,expected:Option<String>,installed:bool,state:ModuleView,download:Option<Arc<Mutex<ModuleStatus>>>,running:Option<Running>,paused:bool,paused_active:bool}
 impl Slot{
     fn new(kind:ModuleKind,dir:&Path)->Self{
         let path=dir.join(asset(kind));let expected=if path.is_absolute(){expected_for(kind,dir)}else{None};
@@ -68,7 +69,7 @@ impl Slot{
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>if catalog_path(kind,dir).exists(){ModuleStatus::Invalid}else{ModuleStatus::Available},
             Err(_)=>ModuleStatus::Invalid
         }};
-        Self{kind,path,expected,installed:state==ModuleStatus::Installed,state:ModuleView::new(state),download:None,running:None}
+        Self{kind,path,expected,installed:state==ModuleStatus::Installed,state:ModuleView::new(state),download:None,running:None,paused:false,paused_active:false}
     }
     fn status(&mut self,state:ModuleStatus){self.state=ModuleView::new(state)}
     fn download(&mut self){
@@ -97,6 +98,9 @@ impl Slot{
         if result.is_err(){self.download=None;self.status(ModuleStatus::Failed)}
     }
     fn start(&mut self)->bool{
+        if self.paused{
+            self.paused_active=true;self.status(ModuleStatus::Active);return true
+        }
         let Some(expected)=self.expected.as_deref() else{return false};
         if !ordinary_file(&self.path){self.installed=false;self.status(ModuleStatus::Invalid);return false}
         // Deny mutation/deletion while rechecking and launching; executable path is fixed under the owned modules directory.
@@ -113,7 +117,18 @@ impl Slot{
         if thread::Builder::new().name("module-output".into()).spawn(move||reader(kind,BufReader::new(pipe),dst)).is_err(){let _=child.kill();let _=child.wait();self.status(ModuleStatus::Failed);return false}
         self.running=Some(Running{child,reading,started:Instant::now()});self.status(ModuleStatus::Active);true
     }
-    fn stop(&mut self){self.running=None;self.status(ModuleStatus::Installed)}
+    fn stop(&mut self){self.running=None;self.paused_active=false;self.status(ModuleStatus::Installed)}
+    fn set_paused(&mut self,paused:bool){
+        if self.paused==paused{return}
+        self.paused=paused;
+        if paused{
+            self.paused_active=self.running.is_some();
+            self.running=None; // drops only our own module, keeping the last displayed rate
+        }else if self.paused_active{
+            self.paused_active=false;self.start();
+        }
+    }
+    fn active(&self)->bool{self.paused_active||self.running.is_some()}
     fn remove(&mut self)->Option<bool>{
         if self.download.is_some(){return None}
         let dir=self.path.parent()?;
@@ -122,7 +137,7 @@ impl Slot{
         for path in [&self.path,&descriptor] {
             if fs::symlink_metadata(path).is_ok()&&!ordinary_file(path){return None}
         }
-        self.running=None;
+        self.running=None;self.paused_active=false;
         for path in [self.path.clone(),descriptor]{
             if let Err(e)=fs::remove_file(path){if e.kind()!=std::io::ErrorKind::NotFound{self.installed=false;self.status(ModuleStatus::Invalid);return Some(false)}}
         }
@@ -130,7 +145,7 @@ impl Slot{
     }
     fn request(&mut self)->Option<bool>{
         if self.download.is_some(){return None}
-        if self.running.is_some(){self.stop();return Some(false)}
+        if self.active(){self.stop();return Some(false)}
         if self.installed{return Some(self.start())}
         if matches!(self.state.status,ModuleStatus::Available|ModuleStatus::Failed){self.download();}
         None
@@ -138,7 +153,7 @@ impl Slot{
     fn poll(&mut self,now:Instant)->bool{
         if let Some(job)=self.download.as_ref(){
             let next=job.try_lock().ok().map(|s|*s);
-            if let Some(next)=next { if matches!(next,ModuleStatus::Installed|ModuleStatus::Failed|ModuleStatus::Invalid){self.installed=next==ModuleStatus::Installed; if self.installed {self.expected=self.path.parent().and_then(|dir|expected_for(self.kind,dir));if self.expected.is_none(){self.installed=false;self.status(ModuleStatus::Invalid);self.download=None;return false}}self.download=None;}self.status(next); }
+            if let Some(next)=next { if matches!(next,ModuleStatus::Installed|ModuleStatus::Failed|ModuleStatus::Invalid){self.installed=next==ModuleStatus::Installed; if self.installed {self.expected=self.path.parent().and_then(|dir|expected_for(self.kind,dir));if self.expected.is_none(){self.installed=false;self.status(ModuleStatus::Invalid);self.download=None;return false}}self.download=None;}self.status(next);if next==ModuleStatus::Installed&&self.installed{self.start();} }
         }
         let Some(run)=self.running.as_mut()else{return false};
         let reading=run.reading.try_lock().ok().map(|r|*r);
@@ -147,19 +162,41 @@ impl Slot{
         self.state.rate=match reading{Some(Reading::Sample(v,t)) if now.saturating_duration_since(t)<=Duration::from_secs(3)=>v,Some(_)=>None,None=>self.state.rate};false
     }
 }
-pub struct Host { slots:[Slot;2],next_poll:Instant }
+pub struct Host { slots:[Slot;2],next_poll:Instant,catalog:CatalogView,catalog_job:Option<Arc<Mutex<Option<Result<catalog_refresh::RefreshResult,String>>>>> }
 impl Host {
     pub fn new(settings:&Settings)->Self{
         let dir=std::env::current_exe().ok().and_then(|p|p.parent().map(|p|p.join("modules"))).unwrap_or_else(||PathBuf::from("invalid-module-root"));
         let mut slots=ModuleKind::ALL.map(|kind|Slot::new(kind,&dir));
         for slot in &mut slots{if slot.installed&&settings.module_active(slot.kind){slot.start();}}
-        Self{slots,next_poll:Instant::now()}
+        Self{slots,next_poll:Instant::now(),catalog:CatalogView::Idle,catalog_job:None}
     }
     pub fn views(&self)->[ModuleView;2]{[self.slots[0].state,self.slots[1].state]}
-    pub fn active(&self,kind:ModuleKind)->bool{self.slots[kind.index()].running.is_some()}
+    pub fn active(&self,kind:ModuleKind)->bool{self.slots[kind.index()].active()}
+    pub fn set_paused(&mut self,paused:bool){for slot in &mut self.slots{slot.set_paused(paused);}}
     pub fn request(&mut self,kind:ModuleKind)->Option<bool>{self.slots[kind.index()].request()}
     pub fn remove(&mut self,kind:ModuleKind)->Option<bool>{self.slots[kind.index()].remove()}
-    pub fn poll(&mut self,now:Instant)->[bool;2]{if now<self.next_poll{return [false;2]}self.next_poll=now+POLL;[self.slots[0].poll(now),self.slots[1].poll(now)]}
+    pub fn catalog_view(&self)->CatalogView{self.catalog.clone()}
+    pub fn refresh_catalog(&mut self){
+        if self.catalog_job.is_some(){return}
+        let installed=std::array::from_fn(|i|if self.slots[i].installed{self.slots[i].expected.clone()}else{None});
+        let job=Arc::new(Mutex::new(None));let writer=job.clone();self.catalog=CatalogView::Checking;
+        if thread::Builder::new().name("catalog-refresh".into()).spawn(move||{
+            let result=catalog_refresh::refresh(installed);
+            if let Ok(mut slot)=writer.lock(){*slot=Some(result);}
+        }).is_ok(){self.catalog_job=Some(job)}else{self.catalog=CatalogView::Failed}
+    }
+    pub fn poll(&mut self,now:Instant)->[bool;2]{
+        if now<self.next_poll{return [false;2]}self.next_poll=now+POLL;
+        let result=self.catalog_job.as_ref().and_then(|job|job.try_lock().ok()?.take());
+        if let Some(result)=result{
+            self.catalog_job=None;
+            self.catalog=match result{
+                Ok(r)=>CatalogView::Ready{verified:r.verified,updates:r.updates,new_kinds:r.new_kinds},
+                Err(_)=>CatalogView::Failed
+            };
+        }
+        [self.slots[0].poll(now),self.slots[1].poll(now)]
+    }
 }
 #[cfg(test)] mod tests{use super::*;
 #[test] fn strict_protocol(){assert_eq!(parse(ModuleKind::Disk,"disk 12 34"),Ok(Some((12,34))));assert_eq!(parse(ModuleKind::Network,"network unavailable"),Ok(None));assert!(parse(ModuleKind::Disk,"network 1 2").is_err());assert!(parse(ModuleKind::Disk,"disk 1 2 extra").is_err());assert!(parse(ModuleKind::Disk,"disk -1 2").is_err());}

@@ -2,6 +2,7 @@
 //! Caller owns the module directory and validates the expected release hashes.
 use std::{ffi::c_void, fs::{self, OpenOptions}, io::{self, Read, Write}, os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}, path::{Path, PathBuf}, ptr::{null, null_mut}, sync::atomic::{AtomicU64, Ordering}};
 pub const MAX_MODULE_BYTES: u64 = 4 * 1024 * 1024;
+const AGENT: &str = concat!("Taskmon/", env!("CARGO_PKG_VERSION"));
 const BASE: &str = "https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules/releases/download/";
 #[cfg(feature="module-preview")]
 const DISK: &str = "taskmon-module-disk-v0.5.0-windows-x64.exe";
@@ -166,7 +167,7 @@ pub fn download(url:&str,dest:&Path,expected_sha256:&str,progress:impl FnMut(u64
     let (host,port,origin,flags,access)=if preview { ("127.0.0.1",4399,"http://127.0.0.1:4399",0,1) } else { ("github.com",443,"https://github.com",WINHTTP_FLAG_SECURE,4) };
     let path=url.strip_prefix(origin).ok_or("Invalid module origin")?;
     // SAFETY: temporary UTF-16 strings remain alive over synchronous calls; null selects no explicit proxy/bypass.
-    let session=Http::new(unsafe { WinHttpOpen(wide("Taskmon/0.5").as_ptr(),access,null(),null(),0) },"WinHTTP session")?;
+    let session=Http::new(unsafe { WinHttpOpen(wide(AGENT).as_ptr(),access,null(),null(),0) },"WinHTTP session")?;
     // SAFETY: valid session, fixed timeout values in milliseconds.
     if unsafe { WinHttpSetTimeouts(session.0,10000,10000,15000,15000) }==0 { return Err(last_error("WinHTTP timeouts")); }
     // SAFETY: fixed host and TLS port; lifetimes of handles extend through request completion.
@@ -185,21 +186,44 @@ pub fn download(url:&str,dest:&Path,expected_sha256:&str,progress:impl FnMut(u64
     let total=request.number_header(WINHTTP_QUERY_CONTENT_LENGTH)?.map(u64::from);
     install_reader(&mut request,dest,expected_sha256,total,progress)
 }
-/// Fetch only the exact, small signed catalog. No redirect, credentials, or arbitrary URLs.
+/// Valid descriptors remain bounded and ASCII; this never extends executable allowlists.
+pub fn valid_catalog_id(kind:&str)->bool {
+    !kind.is_empty() && kind.len()<=32 && kind.as_bytes()[0].is_ascii_lowercase() && kind.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'-') && !kind.ends_with('-')
+}
+/// Installation API remains limited to the two implemented types.
 pub fn fetch_catalog(kind:&str)->Result<Vec<u8>,String>{
     if !matches!(kind,"disk"|"network"){return Err("Unknown module".into())}
+    fetch_catalog_descriptor(kind)
+}
+/// Discovery only: fetch descriptors from the official raw repository, not executables.
+pub fn fetch_catalog_descriptor(kind:&str)->Result<Vec<u8>,String>{
+    if !valid_catalog_id(kind){return Err("Invalid module ID".into())}
     let path=format!("/exequiel-gualtieri/rust-terminal-task-monitor-modules/main/catalog/{kind}.txt");
-    let session=Http::new(unsafe {WinHttpOpen(wide("Taskmon/0.6").as_ptr(),4,null(),null(),0)},"Catalog session")?;
+    catalog_get("raw.githubusercontent.com",&path,512)
+}
+/// GitHub Contents API is only a list of hints: its contents are not trusted as signatures.
+pub fn fetch_catalog_listing()->Result<Vec<u8>,String>{
+    catalog_get("api.github.com","/repos/exequiel-gualtieri/rust-terminal-task-monitor-modules/contents/catalog?ref=main",256*1024)
+}
+fn catalog_get(host:&str,path:&str,max:u64)->Result<Vec<u8>,String>{
+    // SAFETY: synchronous WinHTTP with UTF-16 strings valid during each call; handles owned by Http.
+    let session=Http::new(unsafe {WinHttpOpen(wide(AGENT).as_ptr(),4,null(),null(),0)},"Catalog session")?;
+    // SAFETY: valid session and timeout values in milliseconds.
     if unsafe {WinHttpSetTimeouts(session.0,10000,10000,15000,15000)}==0{return Err(last_error("Catalog timeouts"))}
-    let connect=Http::new(unsafe {WinHttpConnect(session.0,wide("raw.githubusercontent.com").as_ptr(),443,0)},"Catalog connect")?;
-    let request=Http::new(unsafe {WinHttpOpenRequest(connect.0,wide("GET").as_ptr(),wide(&path).as_ptr(),null(),null(),null(),WINHTTP_FLAG_SECURE)},"Catalog request")?;
+    // SAFETY: caller supplies only the two fixed GitHub hosts; TLS port 443.
+    let connect=Http::new(unsafe {WinHttpConnect(session.0,wide(host).as_ptr(),443,0)},"Catalog connect")?;
+    // SAFETY: valid connection, synchronous HTTPS GET, no custom credentials.
+    let request=Http::new(unsafe {WinHttpOpenRequest(connect.0,wide("GET").as_ptr(),wide(path).as_ptr(),null(),null(),null(),WINHTTP_FLAG_SECURE)},"Catalog request")?;
     request.option(WINHTTP_OPTION_DISABLE_FEATURE,1|4)?;
     request.option(WINHTTP_OPTION_AUTOLOGON_POLICY,2)?;
     request.option(WINHTTP_OPTION_REDIRECT_POLICY,0)?;
+    // SAFETY: synchronous send/receive, null optional headers/body and reserved parameter.
     if unsafe {WinHttpSendRequest(request.0,null(),0,null_mut(),0,0,0)}==0 || unsafe {WinHttpReceiveResponse(request.0,null_mut())}==0 {return Err(last_error("Catalog HTTP"))}
-    if request.number_header(WINHTTP_QUERY_STATUS_CODE)?!=Some(200) || request.current_url()?!=format!("https://raw.githubusercontent.com{path}") {return Err("Unexpected catalog response".into())}
-    let mut bytes=Vec::new();request.take(513).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
-    if bytes.is_empty()||bytes.len()>512{return Err("Invalid catalog size".into())}Ok(bytes)
+    if request.number_header(WINHTTP_QUERY_STATUS_CODE)?!=Some(200) || request.current_url()?!=format!("https://{host}{path}") {return Err("Unexpected catalog response".into())}
+    let total=request.number_header(WINHTTP_QUERY_CONTENT_LENGTH)?.map(u64::from);
+    if total.is_some_and(|n|n==0||n>max){return Err("Invalid catalog size".into())}
+    let mut bytes=Vec::new();request.take(max+1).read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+    if bytes.is_empty()||bytes.len() as u64>max||total.is_some_and(|n|n!=bytes.len() as u64){return Err("Invalid catalog size".into())}Ok(bytes)
 }
 #[cfg(test)]
 pub fn install_fixture(bytes:&[u8],dest:&Path,expected_sha256:&str,progress:impl FnMut(u64,Option<u64>))->Result<(),String> {
@@ -215,4 +239,3 @@ mod tests {
     #[test] fn refuses_existing_and_oversize(){let d=fixture();let p=d.join("mod.exe");fs::write(&p,b"keep").unwrap();assert!(install_fixture(b"abc",&p,ABC,|_,_|{}).is_err());assert_eq!(fs::read(&p).unwrap(),b"keep");fs::remove_file(&p).unwrap();assert!(install_reader(&b"abc"[..],&p,ABC,Some(MAX_MODULE_BYTES+1),|_,_|{}).is_err());assert!(fs::read_dir(&d).unwrap().next().is_none());fs::remove_dir(d).unwrap();}
     #[test] fn reject_bad_urls(){let valid=asset_url("disk","1.0.0");assert!(allowed_asset(&valid).is_some());assert!(allowed_asset(&format!("{valid}?x=1")).is_none());assert!(!allowed_final("https://release-assets.githubusercontent.com.evil.example/a"));assert!(!allowed_final("http://release-assets.githubusercontent.com/a"));}
 }
-

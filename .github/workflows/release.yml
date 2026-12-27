@@ -13,14 +13,17 @@ jobs:
           submodules: recursive
       - run: cargo test --locked
       - run: cargo build --release --locked --bin taskmon
-      - name: Publish clean portable download
+      - name: Publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $exe="taskmon-windows-x64.exe"
-          Copy-Item target/release/taskmon.exe $exe
-          gh release create $env:TAG $exe --verify-tag --generate-notes --title "Rust Terminal Task Monitor $env:TAG" --prerelease --latest=false
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($env:TAG -ne "v$version") { throw "The tag $env:TAG does not match version $version" }
+          $zip = "taskmon-$env:TAG-windows-x64.zip"
+          Compress-Archive -Path target/release/taskmon.exe, LICENSE, NOTICE, README.md -DestinationPath $zip
+          "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Set-Content "$zip.sha256" -Encoding ascii
+          gh release create $env:TAG $zip "$zip.sha256" --verify-tag --notes-file .github/release-notes.md --title "Rust Terminal Task Monitor $env:TAG" --latest
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

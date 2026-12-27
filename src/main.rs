@@ -1,6 +1,8 @@
 #[cfg(windows)] mod gpu;
+#[cfg(windows)] mod cpu_detail;
 #[cfg(windows)] mod module_download;
 #[cfg(windows)] mod module_catalog;
+#[cfg(windows)] mod catalog_refresh;
 #[cfg(windows)] mod module_host;
 mod model;
 #[cfg(windows)] mod console;
@@ -20,7 +22,7 @@ fn run()->Result<(),String>{
     use std::{sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},thread,time::{Duration,Instant},io::{self,Write}};
     let mut args=std::env::args().skip(1);
     let mut limit=None;
-    let mut plain=false;
+    let mut plain=false;let mut idle_fps=15u64;let mut whole=false;
     // Options apply to this run only: they win over the file and are not saved.
     let (mut given,mut options)=(Vec::new(),Settings::default());
     while let Some(a)=args.next(){
@@ -31,6 +33,9 @@ fn run()->Result<(),String>{
             "--interval-ms"=>{options.interval=args.next().ok_or("Missing interval")?.parse().map_err(|_|"Invalid interval")?;given.push(Item::Interval);
                 if !(500..=5000).contains(&options.interval){return Err("Interval: 500..5000 ms".into())}},
             "--plain"=>plain=true,
+            // Only to compare costs: sends graphs and list together, as up to 0.6.0.
+            "--whole-frames"=>whole=true,
+            "--idle-fps"=>{idle_fps=args.next().ok_or("Missing idle FPS")?.parse().map_err(|_|"Invalid idle FPS")?;if !(5..=30).contains(&idle_fps){return Err("Idle FPS: 5..30".into())}},
             "--ascii"=>{options.drawing=Drawing::Ascii;given.push(Item::Drawing);},
             "--smooth"=>{options.smooth=true;given.push(Item::Smooth);},
             "--lang"=>{options.lang=match args.next().as_deref(){Some("en")=>Lang::En,Some("es")=>Lang::Es,_=>return Err("--lang: use en or es".into())};given.push(Item::Lang);},
@@ -44,7 +49,7 @@ fn run()->Result<(),String>{
     let mut store=if screen.is_some(){Some(Store::open())}else{None};
     let mut start=store.as_ref().map_or(options,|s|s.settings);
     for item in given{start.copy(item,&options);}
-    let live=Arc::new(Live{interval:AtomicU64::new(start.interval),gpu:AtomicBool::new(start.gpu)});
+    let live=Arc::new(Live{interval:AtomicU64::new(start.interval),gpu:AtomicBool::new(start.gpu),paused:AtomicBool::new(false)});
 
     // One overwriteable snapshot; no unbounded channel or history.
     let latest=Arc::new(Mutex::new(None::<Snapshot>));
@@ -53,10 +58,15 @@ fn run()->Result<(),String>{
     let worker=thread::Builder::new().name("read-only-sampler".into()).spawn(move||{
         let mut sampler=Sampler::default();
         while !halt.load(Ordering::Acquire){
+            if now.paused.load(Ordering::Acquire){
+                sampler=Sampler::default();
+                if let Ok(mut slot)=writer.try_lock(){*slot=None;}
+                thread::park_timeout(Duration::from_millis(250));continue
+            }
             let t=Instant::now();
             let raw=windows::collect();
             let snapshot=sampler.reconcile(raw,t.elapsed().as_secs_f64()*1000.0);
-            if let Ok(mut slot)=writer.try_lock(){*slot=Some(snapshot);}
+            if !now.paused.load(Ordering::Acquire){if let Ok(mut slot)=writer.try_lock(){*slot=Some(snapshot);}}
             // Never catch up with back-to-back samples after a slow sweep.
             let wait=Duration::from_millis(now.interval.load(Ordering::Relaxed)).saturating_sub(t.elapsed()).max(Duration::from_millis(100));
             thread::park_timeout(wait);
@@ -73,10 +83,10 @@ fn run()->Result<(),String>{
         while !halt.load(Ordering::Acquire){
             let t=Instant::now();
             // Hidden: nothing is read, and the counters are closed.
-            if !now.gpu.load(Ordering::Acquire){source=None;if let Ok(mut slot)=writer.lock(){*slot=None;}thread::sleep(Duration::from_millis(200));continue}
+            if now.paused.load(Ordering::Acquire)||!now.gpu.load(Ordering::Acquire){source=None;if let Ok(mut slot)=writer.lock(){*slot=None;}thread::sleep(Duration::from_millis(200));continue}
             if source.is_none(){source=gpu::Gpu::open();}
             let sample=source.as_mut().and_then(gpu::Gpu::read);
-            if now.gpu.load(Ordering::Acquire){if let Ok(mut slot)=writer.lock(){*slot=Some(sample);}}
+            if now.gpu.load(Ordering::Acquire)&&!now.paused.load(Ordering::Acquire){if let Ok(mut slot)=writer.lock(){*slot=Some(sample);}}
             if source.is_none(){return}
             thread::sleep(GPU_PERIOD.saturating_sub(t.elapsed()).max(Duration::from_millis(100)));
         }
@@ -84,7 +94,7 @@ fn run()->Result<(),String>{
 
     if let (Some(screen),Some(store))=(&mut screen,&mut store){
         let app=tui::App::new(start,screen.has_braille());
-        let result=panel(screen,app,&latest,&card,&worker,&live,store);
+        let result=panel(screen,app,&latest,&card,&worker,&live,store,idle_fps,whole);
         stop.store(true,Ordering::Release);worker.thread().unpark();
         store.save();
         let _=worker.join();
@@ -113,9 +123,9 @@ fn run()->Result<(),String>{
 
 /// Settings that the sampling threads follow while running.
 #[cfg(windows)]
-struct Live{interval:std::sync::atomic::AtomicU64,gpu:std::sync::atomic::AtomicBool}
+struct Live{interval:std::sync::atomic::AtomicU64,gpu:std::sync::atomic::AtomicBool,paused:std::sync::atomic::AtomicBool}
 
-/// taskmon.ini, next to the program. It is the only file this program writes.
+/// taskmon.ini, next to the program. Apart from the modules the user downloads, it is the only file written.
 #[cfg(windows)]
 struct Store{path:Option<std::path::PathBuf>,settings:settings::Settings,pending:Option<std::time::Instant>,state:tui::Storage}
 #[cfg(windows)]
@@ -142,26 +152,28 @@ impl Store{
 
 /// Panel loop. The main cost is each repaint of the console, not its size:
 /// 15 frames per second at rest and 30 while in use. Only what changes is written.
+/// At rest, graphs and list go in different frames, so the console repaints less.
 #[cfg(windows)]
-fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<Option<model::Snapshot>>,card:&std::sync::Mutex<Option<Option<model::GpuSample>>>,worker:&std::thread::JoinHandle<()>,live:&Live,store:&mut Store)->Result<(),String>{
+fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<Option<model::Snapshot>>,card:&std::sync::Mutex<Option<Option<model::GpuSample>>>,worker:&std::thread::JoinHandle<()>,live:&Live,store:&mut Store,idle_fps:u64,whole:bool)->Result<(),String>{
     use std::{sync::atomic::Ordering,time::{Duration,Instant}};
     const FAST:Duration=Duration::from_millis(33);
-    const CALM:Duration=Duration::from_millis(66);
+    let calm=Duration::from_secs_f64(1.0/idle_fps as f64);
     const ACTIVE:Duration=Duration::from_millis(1500);
     let mut last_input=None::<Instant>;
     let (w,h)=screen.size();
     let mut canvas=tui::Canvas::new(w,h);
     let (mut events,mut text)=(Vec::new(),String::new());
-    let mut next=Instant::now();
+    let mut next=Instant::now();let mut next_size_check=next;let mut frame=0u64;
     let (mut ticks,mut next_graph)=(None,next);
     let mut modules=module_host::Host::new(&app.settings);
+    app.enable_cpu_detail();let mut cpu_detail=None::<cpu_detail::CpuDetailSampler>;let mut next_cpu_detail=Instant::now();
     for kind in settings::ModuleKind::ALL { app.set_module_active(kind, modules.active(kind)); }
     app.set_module_views(modules.views());
     loop{
         let now=Instant::now();
         if let Some(s)=latest.lock().ok().and_then(|mut slot|slot.take()){app.ingest(s,now);}
         if let Some(s)=card.lock().ok().and_then(|mut slot|slot.take()){app.ingest_gpu(s,now);}
-        if now>=next_graph{
+        if !app.is_paused()&&now>=next_graph{
             let (current,memory)=windows::system();
             let cpu=ticks.zip(current).and_then(|(a,b)|model::system_delta(a,b)).map(|d|d.1);
             ticks=current;
@@ -169,14 +181,30 @@ fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<
             next_graph=(next_graph+tui::GRAPH_PERIOD).max(now);
         }
         app.stopped=worker.is_finished();
-        screen.read(&mut events);
+        let resized=screen.read(&mut events);
         if !events.is_empty(){last_input=Some(now);}
         for e in events.drain(..){if !app.handle(e,now){return Ok(())}}
+        let paused=app.is_paused();
+        if live.paused.swap(paused,Ordering::AcqRel)!=paused{
+            worker.thread().unpark();ticks=None;
+            if let Ok(mut s)=latest.lock(){*s=None;}
+            if let Ok(mut s)=card.lock(){*s=None;}
+            modules.set_paused(paused);
+        }
         if let Some(kind)=app.take_module_request(){if let Some(active)=modules.request(kind){app.set_module_active(kind,active)}}
         if let Some(kind)=app.take_module_remove_request(){if let Some(active)=modules.remove(kind){app.set_module_active(kind,active)}}
-        let stopped=modules.poll(now);
-        for kind in settings::ModuleKind::ALL{if stopped[kind.index()]{app.set_module_active(kind,false);}}
-        app.set_module_views(modules.views());
+        if app.take_catalog_request(){modules.refresh_catalog();}
+        modules.poll(now);
+        for kind in settings::ModuleKind::ALL{app.set_module_active(kind,modules.active(kind));}
+        if app.cpu_detail_open()&&!paused{
+            if cpu_detail.is_none(){cpu_detail=Some(cpu_detail::CpuDetailSampler::new());next_cpu_detail=now;}
+            if now>=next_cpu_detail{
+                let d=cpu_detail.as_mut().unwrap().sample();
+                app.ingest_cpu_detail(tui::CpuDetailView{name:d.name,logical:d.logical,physical:d.physical,sockets:d.sockets,base_mhz:d.base_mhz,current_mhz:d.current_mhz,uptime_secs:d.uptime_secs,usages:d.usages,threads:d.threads,handles:d.handles,l1_kb:d.l1_kb,l2_kb:d.l2_kb,l3_kb:d.l3_kb},now);
+                next_cpu_detail=now+Duration::from_secs(1);
+            }
+        }else{cpu_detail=None;}
+        app.set_module_views(modules.views());app.set_catalog_view(modules.catalog_view());
         let changes=app.take_changes();
         if !changes.is_empty(){
             for item in changes{store.settings.copy(item,&app.settings);}
@@ -187,12 +215,16 @@ fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<
         // Waits a moment, so going through several values writes the file once.
         if store.pending.is_some_and(|t|now-t>Duration::from_secs(1)){store.write();}
         app.storage=store.state;
-        let (w,h)=screen.size();
-        if (w,h)!=(canvas.width,canvas.height){canvas=tui::Canvas::new(w,h);screen.write("\x1b[0m\x1b[2J");}
+        if resized||now>=next_size_check{
+            let (w,h)=screen.size();next_size_check=now+Duration::from_millis(250);
+            if (w,h)!=(canvas.width,canvas.height){canvas=tui::Canvas::new(w,h);screen.write("\x1b[0m\x1b[2J");}
+        }
         app.draw(&mut canvas,now);
-        canvas.flush(&mut text);
+        let lively=app.settings.smooth||last_input.is_some_and(|t|t.elapsed()<ACTIVE);
+        canvas.flush_part(&mut text,if whole||lively{tui::Part::All}else{app.part(frame,canvas.height)});
+        frame+=1;
         if !screen.write(&text){return Err("Output not available".into())}
-        next+=if app.settings.smooth||last_input.is_some_and(|t|t.elapsed()<ACTIVE){FAST}else{CALM};
+        next+=if lively{FAST}else{calm};
         let now=Instant::now();
         if next<now{next=now;} // no bursts to catch up on frames
         std::thread::sleep(next-now);

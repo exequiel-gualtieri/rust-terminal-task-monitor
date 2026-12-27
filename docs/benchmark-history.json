@@ -1,0 +1,481 @@
+{
+  "date": "2026-12-27",
+  "method": "Paired snapshots, one PC and 14 logical CPUs; working set includes console, CPU in one logical core percent. No compositor/GPU rendering cost. Different versions and workloads, no feature equivalence. Missing measurements stay null.",
+  "versions": [
+    {
+      "id": "0.1.0",
+      "status": "historical",
+      "ram": [
+        24,
+        230
+      ],
+      "ram_unit": "MB",
+      "cpu": [
+        5.33,
+        9.010000000000002
+      ],
+      "rounds": 2,
+      "seconds": 40,
+      "gpu": false,
+      "note": "historical frame-rate test"
+    },
+    {
+      "id": "0.2.0",
+      "status": "official",
+      "ram": [
+        33.39,
+        249.69
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        20.907,
+        20.491
+      ],
+      "rounds": 1,
+      "seconds": 30,
+      "gpu": true,
+      "sha256": "602a2959f7f5f6b6cc688ab4405ada2ed4d7d004628ac4f56e3e209bd3057071",
+      "release_asset_sha256": "sha256:baabb0b2a7d747ce8f344d0b07c8a1891b89968ac73212cff0d512b0c775bf4b",
+      "sample_count": 7,
+      "note": "official release; paired historical replay on 2026-12-27; modules off; GPU configured on; 1 s process interval"
+    },
+    {
+      "id": "0.3.0",
+      "status": "official",
+      "ram": [
+        33.9,
+        250.28
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        16.015,
+        15.703
+      ],
+      "rounds": 1,
+      "seconds": 30,
+      "gpu": true,
+      "sha256": "5298870778f6d64fa0acc0377c8e73f6e9b40e63e65dfb5a60a4f0ff73f075cf",
+      "release_asset_sha256": "sha256:29760f0f642138dc233712b402a74b1f36ebe09087bb5a4014fefdaca0c7edff",
+      "sample_count": 7,
+      "note": "official release; paired historical replay on 2026-12-27; modules off; GPU configured on; 1 s process interval"
+    },
+    {
+      "id": "0.4.0",
+      "status": "official",
+      "ram": [
+        33.76,
+        250.57
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        15.759,
+        15.03
+      ],
+      "rounds": 1,
+      "seconds": 30,
+      "gpu": true,
+      "sha256": "0525b903f06d19dcbd6639e5c419d44b17440ed50bb8d9202ca8cd853eb618b2",
+      "release_asset_sha256": "sha256:32c81115a68950ddaf1137db324fd11050423ee1f46769a75e3d90099c9e07f4",
+      "sample_count": 7,
+      "note": "official release; paired historical replay on 2026-12-27; modules off; GPU configured on; 1 s process interval"
+    },
+    {
+      "id": "0.5.0",
+      "status": "candidate",
+      "ram": [
+        32.905,
+        217.745
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        17.158,
+        19.5235
+      ],
+      "rounds": 2,
+      "seconds": 30,
+      "gpu": true,
+      "note": "module-preview candidate; modules disabled"
+    },
+    {
+      "id": "0.6.0",
+      "status": "official-prerelease",
+      "ram": [
+        32.25,
+        251.02
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        13.372,
+        14.1
+      ],
+      "rounds": 1,
+      "seconds": 30,
+      "gpu": true,
+      "sha256": "63bdb37370e1319e7cb072e680f8fcb0aca593bc768fd8c9e12127dc6f765aac",
+      "release_asset_sha256": "sha256:63bdb37370e1319e7cb072e680f8fcb0aca593bc768fd8c9e12127dc6f765aac",
+      "sample_count": 7,
+      "note": "official release; paired historical replay on 2026-12-27; modules off; GPU configured on; 1 s process interval"
+    },
+    {
+      "id": "actual",
+      "status": "local",
+      "ram": [
+        34.215,
+        250.685
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        17.611,
+        14.411
+      ],
+      "rounds": 2,
+      "seconds": 30,
+      "gpu": true,
+      "note": "CPU/catalog revision 5, general view; modules disabled",
+      "sha256": "4c4af7e6af4a9c51aea8366b18aa36be4391d50a58598fb8c4fd4534d8490557"
+    }
+  ],
+  "current_modules": {
+    "ram": [
+      51.55,
+      249.285
+    ],
+    "ram_unit": "MiB",
+    "cpu": [
+      9.049,
+      13.623
+    ],
+    "rounds": 2,
+    "seconds": 30,
+    "gpu": true
+  },
+  "clean_trials": [
+    {
+      "id": "Base 15",
+      "status": "baseline",
+      "ram": [
+        32.3,
+        207.025
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        7.0755,
+        6.8675
+      ],
+      "engine_cpu": 1.2485,
+      "console_cpu": 5.827,
+      "rounds": 2,
+      "seconds": 30,
+      "gpu": true,
+      "idle_fps": 15,
+      "sha256": "4c4af7e6af4a9c51aea8366b18aa36be4391d50a58598fb8c4fd4534d8490557",
+      "note": "Blender paused, no external modules; paired CPU including console"
+    },
+    {
+      "id": "Opt. 15",
+      "status": "trial",
+      "ram": [
+        31.89,
+        221.79
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        6.397,
+        7.594
+      ],
+      "engine_cpu": 0.832,
+      "console_cpu": 5.565,
+      "rounds": 1,
+      "seconds": 30,
+      "gpu": true,
+      "idle_fps": 15,
+      "sha256": "93bf9d3e4320d9e206da36be6e84b4c9b875f3ca3fd6742b5cee0ce77c09e995",
+      "note": "Blender paused, no external modules; paired CPU including console"
+    },
+    {
+      "id": "Opt. 10",
+      "status": "trial",
+      "ram": [
+        31.96,
+        221.93
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        5.046,
+        7.699
+      ],
+      "engine_cpu": 0.468,
+      "console_cpu": 4.578,
+      "rounds": 1,
+      "seconds": 30,
+      "gpu": true,
+      "idle_fps": 10,
+      "sha256": "93bf9d3e4320d9e206da36be6e84b4c9b875f3ca3fd6742b5cee0ce77c09e995",
+      "note": "Blender paused, no external modules; paired CPU including console"
+    },
+    {
+      "id": "Opt. 8",
+      "status": "trial",
+      "ram": [
+        32.06,
+        222.35
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        11.604000000000001,
+        7.389
+      ],
+      "engine_cpu": 1.457,
+      "console_cpu": 10.147,
+      "rounds": 1,
+      "seconds": 30,
+      "gpu": true,
+      "idle_fps": 8,
+      "sha256": "93bf9d3e4320d9e206da36be6e84b4c9b875f3ca3fd6742b5cee0ce77c09e995",
+      "note": "Blender paused, no external modules; paired CPU including console"
+    },
+    {
+      "id": "Opt2 10",
+      "status": "trial",
+      "ram": [
+        33.595,
+        225.66
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        4.3465,
+        6.949
+      ],
+      "engine_cpu": 0.4685,
+      "console_cpu": 3.878,
+      "rounds": 2,
+      "seconds": 30,
+      "gpu": true,
+      "idle_fps": 10,
+      "sha256": "009c351f3a588fe25aa1060895167f21d3bd145b292de58d3d88efc4ea617844",
+      "note": "second renderer optimization; two paired rounds, Blender paused, modules off"
+    },
+    {
+      "id": "Opt2 8",
+      "status": "trial",
+      "ram": [
+        32.595,
+        225.665
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        4.292,
+        6.141
+      ],
+      "engine_cpu": 0.5725,
+      "console_cpu": 3.7195,
+      "rounds": 2,
+      "seconds": 30,
+      "gpu": true,
+      "idle_fps": 8,
+      "sha256": "009c351f3a588fe25aa1060895167f21d3bd145b292de58d3d88efc4ea617844",
+      "note": "High console variance; window visibility not recorded; do not infer a stable improvement."
+    },
+    {
+      "id": "Visible 10",
+      "status": "trial",
+      "ram": [
+        31.7,
+        256.655
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        6.1935,
+        5.1005
+      ],
+      "engine_cpu": 1.4055,
+      "console_cpu": 4.788,
+      "rounds": 2,
+      "seconds": 30,
+      "gpu": true,
+      "idle_fps": 10,
+      "sha256": "009c351f3a588fe25aa1060895167f21d3bd145b292de58d3d88efc4ea617844",
+      "note": "Two paired rounds; both windows shown, non-minimized, separate and stable geometry recorded every five seconds; CPU variance persists."
+    },
+    {
+      "id": "AB 0.6",
+      "status": "trial",
+      "ram": [
+        32.349999999999994,
+        274.11
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        9.368999999999998,
+        5.205
+      ],
+      "engine_cpu": 0.963,
+      "console_cpu": 8.405999999999999,
+      "rounds": 2,
+      "seconds": 30,
+      "gpu": true,
+      "idle_fps": 15,
+      "sha256": "63bdb37370e1319e7cb072e680f8fcb0aca593bc768fd8c9e12127dc6f765aac",
+      "note": "Alternating side-by-side classic console, same configured refresh, modules absent, general view, stable geometry."
+    },
+    {
+      "id": "AB actual",
+      "status": "trial",
+      "ram": [
+        32.35,
+        274.095
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        9.183,
+        5.489
+      ],
+      "engine_cpu": 1.613,
+      "console_cpu": 7.57,
+      "rounds": 2,
+      "seconds": 30,
+      "gpu": true,
+      "idle_fps": 15,
+      "sha256": "009c351f3a588fe25aa1060895167f21d3bd145b292de58d3d88efc4ea617844",
+      "note": "Alternating side-by-side classic console, same configured refresh, modules absent, general view, stable geometry."
+    }
+  ],
+  "clean_versions": [
+    {
+      "id": "0.1.0",
+      "status": "official",
+      "ram": [
+        24.18,
+        224.21
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        5.515,
+        6.556
+      ],
+      "rounds": 1,
+      "seconds": 30,
+      "gpu": false,
+      "sha256": "b7d575f8d2498fbd230b46bf6ca46592ccaae56c3d03fae4118283b65356cc74",
+      "sample_count": 7,
+      "note": "clean paired replay with Blender paused; GPU configured on where supported, modules off"
+    },
+    {
+      "id": "0.2.0",
+      "status": "official",
+      "ram": [
+        33.52,
+        224.2
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        6.192,
+        6.244
+      ],
+      "rounds": 1,
+      "seconds": 30,
+      "gpu": true,
+      "sha256": "602a2959f7f5f6b6cc688ab4405ada2ed4d7d004628ac4f56e3e209bd3057071",
+      "sample_count": 7,
+      "note": "clean paired replay with Blender paused; GPU configured on where supported, modules off"
+    },
+    {
+      "id": "0.3.0",
+      "status": "official",
+      "ram": [
+        33.62,
+        224.46
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        5.933,
+        6.609
+      ],
+      "rounds": 1,
+      "seconds": 30,
+      "gpu": true,
+      "sha256": "5298870778f6d64fa0acc0377c8e73f6e9b40e63e65dfb5a60a4f0ff73f075cf",
+      "sample_count": 7,
+      "note": "clean paired replay with Blender paused; GPU configured on where supported, modules off"
+    },
+    {
+      "id": "0.4.0",
+      "status": "official",
+      "ram": [
+        33.63,
+        224.56
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        6.089,
+        7.077
+      ],
+      "rounds": 1,
+      "seconds": 30,
+      "gpu": true,
+      "sha256": "0525b903f06d19dcbd6639e5c419d44b17440ed50bb8d9202ca8cd853eb618b2",
+      "sample_count": 7,
+      "note": "clean paired replay with Blender paused; GPU configured on where supported, modules off"
+    },
+    {
+      "id": "0.5.0",
+      "status": "official-prerelease",
+      "ram": [
+        34.16,
+        224.78
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        5.622,
+        7.184
+      ],
+      "rounds": 1,
+      "seconds": 30,
+      "gpu": true,
+      "sha256": "67b8075ddcf66c30b2a5d5a3993810cf3de4afd6e1fb80863ca4e474fc7fa5e5",
+      "sample_count": 7,
+      "note": "clean paired replay with Blender paused; GPU configured on where supported, modules off"
+    },
+    {
+      "id": "0.6.0",
+      "status": "official-prerelease",
+      "ram": [
+        34.21,
+        225.11
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        5.726,
+        6.507
+      ],
+      "rounds": 1,
+      "seconds": 30,
+      "gpu": true,
+      "sha256": "63bdb37370e1319e7cb072e680f8fcb0aca593bc768fd8c9e12127dc6f765aac",
+      "sample_count": 7,
+      "note": "clean paired replay with Blender paused; GPU configured on where supported, modules off"
+    },
+    {
+      "id": "actual",
+      "status": "local",
+      "ram": [
+        31.7,
+        256.655
+      ],
+      "ram_unit": "MiB",
+      "cpu": [
+        6.1935,
+        5.1005
+      ],
+      "engine_cpu": 1.4055,
+      "console_cpu": 4.788,
+      "rounds": 2,
+      "seconds": 30,
+      "gpu": true,
+      "idle_fps": 10,
+      "sha256": "009c351f3a588fe25aa1060895167f21d3bd145b292de58d3d88efc4ea617844",
+      "note": "Two paired rounds; both windows shown, non-minimized, separate and stable geometry recorded every five seconds; CPU variance persists."
+    }
+  ],
+  "cpu_savings_goal": 40.8
+}

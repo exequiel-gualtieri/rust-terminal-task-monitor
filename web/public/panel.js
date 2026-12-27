@@ -116,6 +116,7 @@ function setUp(main, lenses) {
   const names = {
     c: t("Sorted by CPU", "Orden por CPU"), m: t("Sorted by RAM", "Orden por RAM"), n: t("Sorted by name", "Orden por nombre"), p: t("Sorted by PID", "Orden por PID"),
     g: t("Sorted by GPU", "Orden por GPU"), d: t("Graph detail changed", "Cambia el detalle de las gráficas"), a: t("ASCII mode switched", "Cambia el modo ASCII"),
+    f: t("Type a name or a PID", "Escribe un nombre o un PID"),
     v: t("Simple or full view", "Vista simple o completa"), s: t("Settings opened or closed", "Ajustes abiertos o cerrados"),
     "+": t("Less time, more detail", "Menos tiempo, más detalle"), "-": t("More time visible", "Más tiempo visible"),
   };
@@ -124,10 +125,15 @@ function setUp(main, lenses) {
   box.addEventListener("keydown", e => {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     const key = e.key.toLowerCase();
+    if (wasm.demo_typing(main.demo)) { // letters are text, not shortcuts
+      const code = e.key === "Escape" ? 27 : e.key === "Backspace" ? 9 : MOVES[e.key] ?? ([...e.key].length === 1 ? e.key.codePointAt(0) : 0);
+      if (code) { manual(); wasm.demo_key(main.demo, code); main.render(); e.preventDefault(); }
+      return;
+    }
     if (e.key === "Escape" || key === "q") { if (e.key === "Escape") press(27); box.blur(); return; }
     if (e.key === " ") pause(!main.paused);
     else if (MOVES[e.key]) press(MOVES[e.key]);
-    else if (key in names) press(key);
+    else if (key in names || key === "/") press(key);
     else return;
     e.preventDefault();
   });
@@ -145,7 +151,11 @@ function setUp(main, lenses) {
     wasm.demo_click(main.demo, Math.floor((e.clientX - r.left) / r.width * main.screen.columns), Math.floor((e.clientY - r.top) / r.height * main.screen.rows));
     main.render();
   });
-  document.querySelectorAll("[data-key]").forEach(b => b.addEventListener("click", () => press(b.dataset.key)));
+  document.querySelectorAll("[data-key]").forEach(b => b.addEventListener("click", () => {
+    if (wasm.demo_typing(main.demo)) wasm.demo_key(main.demo, 13); // otherwise the button would type its letter
+    press(b.dataset.key);
+    if (b.dataset.key === "f") box.focus();
+  }));
   pauseButton.addEventListener("click", () => pause(!main.paused));
   document.querySelector("[data-burst]").addEventListener("click", () => {
     manual(); if (main.paused) pause(false);

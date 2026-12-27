@@ -164,7 +164,7 @@ impl Drop for Console {
 fn translate(vk: u16, ch: u16, control: u32) -> Option<Input> {
     Some(match vk {
         0x26 => Input::Up, 0x28 => Input::Down, 0x21 => Input::PageUp, 0x22 => Input::PageDown,
-        0x24 => Input::Home, 0x23 => Input::End, 0x25 => Input::Left, 0x27 => Input::Right, 0x0d => Input::Enter, 0x1b => Input::Escape, 0x2e => Input::Delete,
+        0x24 => Input::Home, 0x23 => Input::End, 0x25 => Input::Left, 0x27 => Input::Right, 0x0d => Input::Enter, 0x1b => Input::Escape, 0x2e => Input::Delete, 0x08 => Input::Backspace,
         0x43 if control & 0xc != 0 => Input::Quit, // Ctrl+C arrives as a key so the console can be restored
         _ if ch >= 32 => Input::Char(char::from_u32(u32::from(ch))?),
         _ => return None,

@@ -47,6 +47,7 @@ pub const GRAPH_PERIOD: Duration = Duration::from_millis(250);
 const ZOOM: [f64; GRAPH_TIMES] = [0.0625, 0.125, 0.25, 0.5];
 const HISTORY: usize = 4096;
 const SCROLL_HOLD: Duration = Duration::from_millis(1500);
+const SEARCH_MAX: usize = 24;
 const FRESH_SECS: f64 = 3.0;
 const SETTINGS_WIDTH: usize = 45;
 pub const MIN_WIDTH: usize = 56;
@@ -153,7 +154,7 @@ impl Canvas {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Input { Up, Down, PageUp, PageDown, Home, End, Left, Right, Enter, Delete, Char(char), Wheel(i32), Click(usize, usize), Escape, Quit }
+pub enum Input { Up, Down, PageUp, PageDown, Home, End, Left, Right, Enter, Delete, Backspace, Char(char), Wheel(i32), Click(usize, usize), Escape, Quit }
 
 /// Fine: braille, 2x4 dots per cell. Blocks: 1x2 pixels with blended color. Ascii: plain characters.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -202,7 +203,13 @@ struct Rows { x: usize, y: usize, value_x: usize, step: usize, first: usize, cou
 enum Gpu { Waiting, Missing, Ready(GpuSample) }
 
 pub struct App {
+    /// Those that match the search go first; `matches` says how many.
     rows: Vec<Row>,
+    matches: usize,
+    /// Text to look for, in lower case. Empty: the whole list.
+    query: String,
+    /// The search is being typed: letters go to `query` instead of being shortcuts.
+    typing: bool,
     cpu: VecDeque<(Instant, f64)>,
     ram: VecDeque<(Instant, f64)>,
     gpu: VecDeque<(Instant, f64)>,
@@ -240,7 +247,7 @@ pub struct App {
 impl App {
     /// `fine`: the terminal can draw braille.
     pub fn new(settings: Settings, fine: bool) -> Self {
-        Self { rows: Vec::new(), cpu: VecDeque::new(), ram: VecDeque::new(), gpu: VecDeque::new(), card: Gpu::Waiting, gpu_delay: 0.65,
+        Self { rows: Vec::new(), matches: 0, query: String::new(), typing: false, cpu: VecDeque::new(), ram: VecDeque::new(), gpu: VecDeque::new(), card: Gpu::Waiting, gpu_delay: 0.65,
             target_cpu: 0.0, target_gpu: 0.0, target_ram: 0.0, shown_cpu: 0.0, shown_gpu: 0.0, shown_ram: 0.0, cpu_ceiling: 20.0, gpu_ceiling: 20.0, memory: None, sequence: 0, sample_ms: 0.0, partial: 0, truncated: false, incomplete: false,
             last_sample: None, sort: Sort::Cpu, descending: true, selected: None, top: 0, shown_top: 0.0,
             last_scroll: None, paused: None, graph_clock: None,
@@ -263,7 +270,7 @@ impl App {
         let hold = self.last_scroll.is_some_and(|t| now.saturating_duration_since(t) < SCROLL_HOLD);
         if hold { rows.sort_by_key(|(place, _)| *place); }
         self.rows = rows.into_iter().map(|(_, r)| r).collect();
-        if !hold { self.sort_rows(); }
+        if hold { self.put_matches_first(); } else { self.sort_rows(); }
         if let Some(v) = s.cpu { self.target_cpu = v; }
         if let Some(v) = percent(s.memory) { self.target_ram = v; }
         self.memory = s.memory;
@@ -432,6 +439,43 @@ impl App {
                 Sort::Ram => by(a.ram.map(|v| v as f64), b.ram.map(|v| v as f64)),
             }.then_with(|| a.pid.cmp(&b.pid))
         });
+        self.put_matches_first();
+    }
+    /// Keeps the order inside each group.
+    fn put_matches_first(&mut self) {
+        self.matches = self.rows.len();
+        if self.query.is_empty() { return; }
+        let query = &self.query;
+        let found = |r: &Row| r.name.to_lowercase().contains(query) || r.pid.to_string().starts_with(query);
+        self.rows.sort_by_cached_key(|r| !found(r));
+        self.matches = self.rows.iter().filter(|r| found(r)).count();
+    }
+    /// Only the website asks: its keys pass through the browser first.
+    #[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+    pub fn is_typing(&self) -> bool { self.typing }
+    fn search(&mut self, query: String) {
+        self.query = query;
+        self.last_scroll = None;
+        self.sort_rows();
+        // Back to the whole list: the chosen process stays in sight.
+        self.top = if self.query.is_empty() { self.selected_index().map_or(0, |i| i.saturating_sub(self.layout.list_h / 2)) } else { 0 };
+        self.shown_top = self.top as f64;
+    }
+    /// Keys while the search is typed. False: the key keeps its usual meaning.
+    fn type_search(&mut self, input: Input) -> bool {
+        match input {
+            Input::Char(ch) => if self.query.chars().count() < SEARCH_MAX && !(ch == ' ' && self.query.is_empty()) {
+                let query = self.query.chars().chain(ch.to_lowercase()).collect();
+                self.search(query);
+            },
+            Input::Backspace => { let mut query = self.query.clone(); query.pop(); self.search(query); }
+            Input::Enter => self.typing = false,
+            Input::Escape => { self.typing = false; self.search(String::new()); }
+            Input::Click(..) => { self.typing = false; return false; }
+            Input::Left | Input::Right | Input::Delete => {}
+            _ => return false,
+        }
+        true
     }
     fn set_sort(&mut self, sort: Sort) {
         if self.sort == sort { self.descending = !self.descending; }
@@ -442,14 +486,14 @@ impl App {
     }
     fn selected_index(&self) -> Option<usize> {
         let (pid, name) = self.selected.as_ref()?;
-        self.rows.iter().position(|r| r.pid == *pid && r.name == *name)
+        self.rows[..self.matches].iter().position(|r| r.pid == *pid && r.name == *name)
     }
     fn select(&mut self, index: usize) {
-        if let Some(r) = self.rows.get(index) { self.selected = Some((r.pid, r.name.clone())); }
+        if let Some(r) = self.rows[..self.matches].get(index) { self.selected = Some((r.pid, r.name.clone())); }
     }
     fn step(&mut self, delta: isize) {
-        if self.rows.is_empty() { return; }
-        let last = self.rows.len() - 1;
+        if self.matches == 0 { return; }
+        let last = self.matches - 1;
         let index = match self.selected_index() {
             Some(i) => i.saturating_add_signed(delta).min(last),
             None => self.top.min(last),
@@ -474,15 +518,21 @@ impl App {
             }
             return true
         }
+        if self.typing && self.type_search(input) { return true; }
         let page = self.layout.list_h.max(1) as isize;
         let choosing = self.editing.is_some() && matches!(input, Input::Up | Input::Down);
         let moves = !choosing && matches!(input, Input::Up | Input::Down | Input::PageUp | Input::PageDown | Input::Home | Input::End | Input::Wheel(_));
         match input {
             Input::Quit | Input::Char('q' | 'Q') => return false,
-            Input::Escape => { if self.editing.is_none() { return false; } self.editing = None; }
+            Input::Escape => {
+                if self.editing.is_some() { self.editing = None; }
+                else if !self.query.is_empty() { self.search(String::new()); }
+                else { return false; }
+            }
+            Input::Char('f' | 'F' | '/') => { self.editing = None; self.typing = true; }
             Input::Char('i' | 'I') if self.editing.is_none()=>self.toggle_cpu_detail(),
             Input::Delete | Input::Char('x' | 'X') if self.editing.is_some()=>self.remove_setting(self.editing.unwrap()),
-            Input::Delete=>{},
+            Input::Delete | Input::Backspace => {}
             Input::Char(' ') if self.editing.is_some()=>self.activate_setting(self.editing.unwrap(),true),
             Input::Char('s' | 'S') => self.editing = if self.editing.is_none() { Some(0) } else { None },
             Input::Up if self.editing.is_some() => self.move_setting(false),
@@ -555,7 +605,7 @@ impl App {
             if self.settings.gpu { ease(&mut r.shown_gpu, r.gpu, 6.0); }
             ease(&mut r.shown_ram, r.ram.unwrap_or(0) as f64, 6.0);
         }
-        self.top = self.top.min(self.rows.len().saturating_sub(self.layout.list_h));
+        self.top = self.top.min(self.matches.saturating_sub(self.layout.list_h));
         ease(&mut self.shown_top, self.top as f64, 16.0);
         if (self.shown_top - self.top as f64).abs() < 0.3 { self.shown_top = self.top as f64; }
     }
@@ -647,8 +697,19 @@ impl App {
         let keys = if self.editing.is_some() {
             vec![("S", self.tr("close", "cerrar")), (arrows, if ascii { self.tr("choose and change", "elegir y cambiar") } else { self.tr("choose", "elegir") }),("X/Del",if self.modules.is_some(){self.tr("remove","quitar")}else{""}), ("←→", if ascii { "" } else { self.tr("change", "cambiar") }),
                 ("Q", self.tr("quit", "salir"))]
+        } else if self.typing {
+            let found = if self.query.is_empty() { self.tr("name or PID", "nombre o PID").to_string() } else { format!("{} {} {}", self.matches, self.tr("of", "de"), self.rows.len()) };
+            let label = self.tr("Search:", "Buscar:");
+            let text = format!("{}{}", self.query, if ascii { '_' } else { '▏' });
+            let (at, hint) = (label.len() + 2, format!("{found}  {}", self.tr("Enter keep  Esc clear", "Intro mantener  Esc borrar")));
+            c.fill(0, h - 1, w, 1, th.panel);
+            c.text(1, h - 1, w, label, th.accent);
+            c.text(at, h - 1, w, &text, th.text);
+            c.text(at + text.chars().count() + 2, h - 1, w, &hint, th.muted);
+            Vec::new()
         } else {
-            vec![("S", self.tr("settings", "ajustes")), ("V", if self.settings.gpu { self.tr("simple view", "vista simple") } else { self.tr("full view", "vista completa") }), (arrows, self.tr("move", "mover")), ("C", "CPU"), ("G", if has_gpu { "GPU" } else { "" }), ("M", "RAM"),
+            vec![("S", self.tr("settings", "ajustes")), ("V", if self.settings.gpu { self.tr("simple view", "vista simple") } else { self.tr("full view", "vista completa") }),
+                ("F", if self.query.is_empty() { self.tr("search", "buscar") } else { &self.query }), ("Esc", if self.query.is_empty() { "" } else { self.tr("whole list", "lista completa") }), (arrows, self.tr("move", "mover")), ("C", "CPU"), ("G", if has_gpu { "GPU" } else { "" }), ("M", "RAM"),
             ("P", "PID"), ("N", self.tr("name", "nombre")), ("Q", self.tr("quit", "salir")), ("D", self.tr("detail", "detalle")),
             ("I", if self.cpu_detail_enabled {self.tr("CPU view","vista CPU")}else{""}), ("+/-", self.tr("time", "tiempo")), (self.tr("Space", "Espacio"), self.tr("pause", "pausa")), ("A", "ASCII")]
         };
@@ -751,7 +812,8 @@ impl App {
         c.fill(1, y, w - 2, 1, th.panel);
         let arrow = match (ascii, self.descending) { (true, true) => "v", (true, false) => "^", (false, true) => "▼", (false, false) => "▲" };
         let title = |sort: Sort, name: &str| if self.sort == sort { (format!("{name} {arrow}"), th.accent) } else { (name.to_string(), th.muted) };
-        let count = format!("{} ({}{})", self.tr("PROCESS", "PROCESO"), self.rows.len(), if self.truncated { "+" } else { "" });
+        let some = if self.query.is_empty() { String::new() } else { format!("{}/", self.matches) };
+        let count = format!("{} ({some}{}{})", self.tr("PROCESS", "PROCESO"), self.rows.len(), if self.truncated { "+" } else { "" });
         let (s, color) = title(Sort::Name, &count);
         c.text(2, y, pid_x - 3, &s, color);
         for (sort, name, right) in [(Sort::Pid, "PID", cpu_x - 1), (Sort::Cpu, "CPU", gpu_x - 1), (Sort::Gpu, "GPU", ram_x - 1), (Sort::Ram, "RAM MiB", w - 2)] {
@@ -759,13 +821,14 @@ impl App {
             let (s, color) = title(sort, name);
             c.text_right(right, y, 12, &s, color);
         }
-        let max_ram = self.rows.iter().map(|r| r.shown_ram).fold(1.0, f64::max);
-        let max_cpu = self.rows.iter().map(|r| r.shown_cpu).fold(5.0, f64::max);
-        let max_gpu = self.rows.iter().map(|r| r.shown_gpu).fold(5.0, f64::max);
+        let list = &self.rows[..self.matches];
+        let max_ram = list.iter().map(|r| r.shown_ram).fold(1.0, f64::max);
+        let max_cpu = list.iter().map(|r| r.shown_cpu).fold(5.0, f64::max);
+        let max_gpu = list.iter().map(|r| r.shown_gpu).fold(5.0, f64::max);
         let selected = self.selected_index();
         let missing = self.tr("N/A", "N/D");
         let first = self.shown_top.round() as usize;
-        for (line, (i, r)) in self.rows.iter().enumerate().skip(first).take(list_h).enumerate() {
+        for (line, (i, r)) in list.iter().enumerate().skip(first).take(list_h).enumerate() {
             let y = y + 1 + line;
             let bg = if selected == Some(i) { th.selected } else if i % 2 == 0 { th.bg } else { mix(th.bg, th.panel, 0.6) };
             c.fill(1, y, w - 2, 1, bg);
@@ -795,9 +858,9 @@ impl App {
                 None => c.text_right(w - 2, y, 9, missing, th.muted),
             }
         }
-        if self.rows.len() > list_h && list_h > 0 {
-            let size = (list_h * list_h / self.rows.len()).max(1);
-            let travel = (self.rows.len() - list_h) as f64;
+        if self.matches > list_h && list_h > 0 {
+            let size = (list_h * list_h / self.matches).max(1);
+            let travel = (self.matches - list_h) as f64;
             let at = ((list_h - size) as f64 * (self.shown_top / travel).min(1.0)).round() as usize;
             for i in 0..list_h {
                 let on = (at..at + size).contains(&i);
@@ -806,6 +869,8 @@ impl App {
             }
         } else if self.rows.is_empty() {
             c.text(2, y + 1, w, self.tr("Taking the first sample...", "Tomando la primera muestra..."), th.muted);
+        } else if self.matches == 0 {
+            c.text(2, y + 1, w, self.tr("No process matches. Esc shows them all.", "Ningún proceso coincide. Esc los muestra todos."), th.muted);
         }
     }
 }
@@ -1172,6 +1237,46 @@ mod tests {
         assert_eq!(pids(&a), [2, 1]);
         assert_eq!(a.selected_index(), Some(1));
     }
+    #[test] fn search_filters_by_name_or_pid_and_esc_restores() {
+        let t = Instant::now(); let mut a = App::new(Settings::default(), true); let mut c = Canvas::new(100, 30);
+        let named = |seq, cpu: [f64; 4]| {
+            let mut s = snapshot(seq, 5.0, &[(11, Some(cpu[0]), 1), (12, Some(cpu[1]), 1), (13, Some(cpu[2]), 1), (120, Some(cpu[3]), 1)]);
+            for (r, name) in s.rows.iter_mut().zip(["Chrome.exe", "qemu system.exe", "code.exe", "chrome.exe"]) { r.name = name.into(); }
+            s
+        };
+        a.ingest(named(1, [1.0, 9.0, 5.0, 3.0]), t);
+        a.draw(&mut c, t);
+        a.handle(Input::Char('f'), t);
+        // Letters that are shortcuts are text here: Q does not quit and C does not sort.
+        for ch in "CHro".chars() { assert!(a.handle(Input::Char(ch), t)); }
+        a.draw(&mut c, t);
+        assert_eq!((a.matches, &pids(&a)[..2]), (2, &[120, 11][..]));
+        assert!(screen(&c).contains("PROCESS (2/4)") && screen(&c).contains("Search: chro") && !screen(&c).contains("code.exe"));
+        // The selection never leaves the matches, and they are sorted again with each sample.
+        for _ in 0..2 { a.handle(Input::End, t); } // the first one only shows the selection
+        assert_eq!(a.selected.as_ref().unwrap().0, 11);
+        a.last_scroll = None;
+        a.ingest(named(2, [8.0, 9.0, 5.0, 3.0]), after(t, 1000));
+        assert_eq!((a.matches, a.selected_index()), (2, Some(0)));
+        // Enter keeps the filter and gives the letters back.
+        a.handle(Input::Enter, t); a.handle(Input::Char('p'), t);
+        assert!(a.sort == Sort::Pid && a.matches == 2);
+        a.draw(&mut c, after(t, 1100));
+        assert!(screen(&c).contains("F chro"));
+        // The first Esc shows everything again, the second one quits.
+        assert!(a.handle(Input::Escape, t) && a.matches == 4 && a.selected_index() == Some(0));
+        a.handle(Input::Char('/'), t);
+        for ch in " qemu s".chars() { a.handle(Input::Char(ch), t); }
+        assert_eq!((a.matches, a.rows[0].pid), (1, 12));
+        for _ in 0..9 { a.handle(Input::Backspace, t); }
+        assert_eq!(a.matches, 4);
+        for ch in "12".chars() { a.handle(Input::Char(ch), t); }
+        assert_eq!(a.matches, 2); // PID 12 and 120
+        for ch in "zz".chars() { a.handle(Input::Char(ch), t); }
+        a.handle(Input::Down, t); a.draw(&mut c, after(t, 1200));
+        assert!(a.matches == 0 && screen(&c).contains("No process matches"));
+        assert!(a.handle(Input::Escape, t)); assert!(!a.handle(Input::Escape, t));
+    }
     #[test] fn idle_frames_send_nothing_and_any_size_is_safe() {
         let t = Instant::now(); let mut a = App::new(Settings::default(), true); let mut out = String::new();
         let rows: Vec<_> = (1..400).map(|i| (i, Some(f64::from(i) / 40.0), u64::from(i))).collect();
@@ -1183,7 +1288,7 @@ mod tests {
             for (w, h) in [(1, 1), (56, 12), (57, 17), (80, 25), (120, 30), (400, 120)] {
                 let mut c = Canvas::new(w, h);
                 for ms in [0, 500, 3000] { a.draw(&mut c, after(t, ms)); c.flush(&mut out); }
-                for i in [Input::End, Input::PageUp, Input::Wheel(-200), Input::Wheel(500), Input::Click(w, h), Input::Click(3, 6), Input::Home, Input::Char('s'), Input::Down, Input::Right, Input::Left, Input::Down, Input::Click(w.saturating_sub(5), h / 2), Input::Escape] {
+                for i in [Input::End, Input::PageUp, Input::Wheel(-200), Input::Wheel(500), Input::Click(w, h), Input::Click(3, 6), Input::Home, Input::Char('f'), Input::Char('p'), Input::Down, Input::Char('9'), Input::PageDown, Input::Backspace, Input::Escape, Input::Char('s'), Input::Down, Input::Right, Input::Left, Input::Down, Input::Click(w.saturating_sub(5), h / 2), Input::Escape] {
                     assert!(a.handle(i, t)); a.draw(&mut c, after(t, 3100));
                 }
             }

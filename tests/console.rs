@@ -194,6 +194,20 @@ fn keys_mouse_resize_settings_and_ctrl_c() {
     s.mouse(x, y + 3, (-120i32 << 16) as u32, 4);
     s.wait("the wheel scrolls", |r| first_pid(r).is_some_and(|p| p > first));
 
+    // Search: letters that are shortcuts are text while typing, and Esc brings the whole list back.
+    s.key(0x46, b'f'.into(), 0);
+    s.wait("F opens the search", |r| r.last().is_some_and(|l| l.contains("Search:")));
+    for ch in b"tasqm" { s.key(u16::from(ch.to_ascii_uppercase()), u16::from(*ch), 0); }
+    s.wait("no matches", |r| r.iter().any(|l| l.contains("No process matches")));
+    for _ in 0..2 { s.key(0x08, 8, 0); }
+    for ch in b"kmon" { s.key(u16::from(ch.to_ascii_uppercase()), u16::from(*ch), 0); }
+    s.wait("only the matches", |r| header(r).is_some_and(|(y, h)| !h.contains("(0/") && h.contains('/')
+        && r[y + 1].contains("taskmon") && r[y + 1..r.len() - 1].iter().all(|l| l.trim().is_empty() || l.contains("taskmon"))));
+    s.key(0x0d, 13, 0);
+    s.wait("Enter keeps the search", |r| r.last().is_some_and(|l| l.contains("F taskmon") && l.contains("whole list")));
+    s.key(0x1b, 0x1b, 0);
+    s.wait("Esc shows the whole list", |r| header(r).is_some_and(|(_, h)| !h.contains('/')));
+
     for (columns, lines) in [(70, 20), (120, 36)] {
         s.resize(columns, lines);
         let now = s.info().window;

@@ -20,6 +20,8 @@
 ## Instalar
 Descarga el `.zip` de la [última versión](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/latest), extráelo y abre `taskmon.exe`. Para Windows 10 y 11 de 64 bits, aunque solo se ha probado en Windows 11. El programa no está firmado, así que Windows puede mostrar un aviso la primera vez. Para verlo en español, abre Ajustes (`S`).
 
+Desde la 0.7.1, GitHub certifica que cada descarga se ha compilado a partir de este repositorio. Se comprueba con [GitHub CLI](https://cli.github.com): `gh attestation verify taskmon.exe --repo exequiel-gualtieri/rust-terminal-task-monitor`.
+
 Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior. Clona con `git clone --recurse-submodules` y ejecuta `cargo build --release`.
 
 ## Usar
@@ -27,6 +29,7 @@ Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior. Clona con 
 |---|---|
 | Flechas, `Re Pág` `Av Pág` `Inicio` `Fin`, rueda | Moverse por la lista |
 | `C` `G` `M` `P` `N`, o clic en la cabecera | Ordenar por CPU, GPU, RAM, PID o nombre. Repite para invertir |
+| `F` o `/` | Buscar por nombre o PID mientras escribes. `Intro` mantiene el resultado; `Esc` vuelve a la lista completa |
 | `D` | Alternar puntos finos y bloques |
 | `+` `-` | Ver menos o más tiempo |
 | `S` | Panel lateral de ajustes (pantalla completa en ventanas estrechas). Flechas o clics; `S` o `Esc` lo cierran |

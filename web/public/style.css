@@ -118,3 +118,5 @@ footer { padding-block: 3rem; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 @media (forced-colors: active) { .button, .keys button { border: 1px solid; } }
+/* Searching needs a keyboard, which a touch screen does not open here. */
+@media (hover: none) { [data-key="f"] { display: none; } }

@@ -4,6 +4,9 @@ on:
     tags: ["v*"]
 permissions:
   contents: write
+  # To certify where the files come from.
+  id-token: write
+  attestations: write
 jobs:
   windows:
     runs-on: windows-latest
@@ -13,10 +16,9 @@ jobs:
           submodules: recursive
       - run: cargo test --locked
       - run: cargo build --release --locked --bin taskmon
-      - name: Publish
+      - name: Package
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -25,5 +27,32 @@ jobs:
           $zip = "taskmon-$env:TAG-windows-x64.zip"
           Compress-Archive -Path target/release/taskmon.exe, LICENSE, NOTICE, README.md -DestinationPath $zip
           "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Set-Content "$zip.sha256" -Encoding ascii
+      - name: Certify the origin
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            target/release/taskmon.exe
+            taskmon-*.zip
+      # Optional: only with the VT_API_KEY secret. A failure here does not stop the release.
+      - name: VirusTotal
+        continue-on-error: true
+        shell: pwsh
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:VT_API_KEY) { Write-Host '::notice::VT_API_KEY is not set, so VirusTotal is skipped'; exit 0 }
+          $exe = Get-Item target/release/taskmon.exe
+          Invoke-RestMethod https://www.virustotal.com/api/v3/files -Method Post -Headers @{ 'x-apikey' = $env:VT_API_KEY } -Form @{ file = $exe } | Out-Null
+          $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+          "`n[VirusTotal scan of taskmon.exe](https://www.virustotal.com/gui/file/$hash)" | Add-Content .github/release-notes.md
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = "taskmon-$env:TAG-windows-x64.zip"
           gh release create $env:TAG $zip "$zip.sha256" --verify-tag --notes-file .github/release-notes.md --title "Rust Terminal Task Monitor $env:TAG" --latest
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

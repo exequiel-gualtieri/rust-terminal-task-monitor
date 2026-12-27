@@ -83,14 +83,19 @@ pub unsafe extern "C" fn demo_frame(demo: *mut Demo, seconds: f64) -> usize {
 /// See `demo_resize`. The text is valid until the next frame.
 #[no_mangle]
 pub unsafe extern "C" fn demo_text(demo: *const Demo) -> *const u8 { (*demo).text.as_ptr() }
-/// Movement keys from 1 to 8 and Enter; the rest are characters.
+/// The search is being typed, so every letter is text.
+/// # Safety
+/// See `demo_resize`.
+#[no_mangle]
+pub unsafe extern "C" fn demo_typing(demo: *const Demo) -> bool { (*demo).app.is_typing() }
+/// Movement keys from 1 to 8, 9 to erase and Enter; the rest are characters.
 /// # Safety
 /// See `demo_resize`.
 #[no_mangle]
 pub unsafe extern "C" fn demo_key(demo: *mut Demo, code: u32) {
     let input = match code {
-        1 => Input::Up, 2 => Input::Down, 3 => Input::PageUp, 4 => Input::PageDown, 5 => Input::Home, 6 => Input::End, 7 => Input::Left, 8 => Input::Right, 13 => Input::Enter, 27 => Input::Escape,
-        _ => match char::from_u32(code) { Some(c) if !matches!(c, 'q' | 'Q') => Input::Char(c), _ => return },
+        1 => Input::Up, 2 => Input::Down, 3 => Input::PageUp, 4 => Input::PageDown, 5 => Input::Home, 6 => Input::End, 7 => Input::Left, 8 => Input::Right, 9 => Input::Backspace, 13 => Input::Enter, 27 => Input::Escape,
+        _ => match char::from_u32(code) { Some(c) if (*demo).app.is_typing() || !matches!(c, 'q' | 'Q') => Input::Char(c), _ => return },
     };
     let now = (*demo).now();
     (*demo).app.handle(input, now);

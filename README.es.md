@@ -14,7 +14,7 @@
 
 - **Pensado para verse.** Las gráficas se mueven, las barras crecen y bajan, y el color dice qué va cargado antes de leer un número.
 - **Detallado.** 2x4 puntos por carácter, con CPU y RAM leídas cuatro veces por segundo, y la GPU dos.
-- **Prudente.** Solo lectura: no cierra procesos, no pide administrador, no usa la red y no escribe en el disco.
+- **Prudente.** Solo lectura: no cierra procesos, no pide administrador, y no usa la red. El único archivo que escribe es el de sus ajustes.
 - **Sin dependencias de terceros.** Rust y las funciones de Windows.
 
 ## Instalar
@@ -29,10 +29,13 @@ Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior: `cargo bui
 | `C` `G` `M` `P` `N`, o clic en la cabecera | Ordenar por CPU, GPU, RAM, PID o nombre. Repite para invertir |
 | `D` | Alternar puntos finos y bloques |
 | `+` `-` | Ver menos o más tiempo |
+| `S` | Ajustes, junto a la lista. Se cambian con las flechas o con clics. `Esc` los cierra |
 | `Espacio` | Pausar |
 | `A` | Solo ASCII |
 | `L` | Inglés o español |
 | `Q` `Esc` `Ctrl+C` | Salir |
+
+**Ajustes.** Idioma, colores (noche, ámbar, claro o alto contraste), modo de las gráficas, tiempo visible, fluidez, intervalo de lectura y GPU. Se ven al instante y se guardan en `taskmon.ini`, junto a `taskmon.exe`. El programa crea ese archivo con los valores por defecto la primera vez que se abre; también puedes editarlo a mano, o borrarlo para empezar de cero.
 
 `--smooth` mantiene siempre 30 fotogramas por segundo, con cerca del doble de CPU. El resto de opciones, con `--help`.
 

@@ -1,4 +1,4 @@
-//! Drives the real program in a real, hidden Windows console: keys, mouse, resizing and Ctrl+C.
+//! Drives the real program in a real, hidden Windows console: keys, mouse, resizing, settings and Ctrl+C.
 //! It is a single test because a process can only be attached to one console at a time.
 #![cfg(windows)]
 use std::ffi::c_void;
@@ -42,9 +42,8 @@ fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 
 struct Session { process: Process, input: Handle, output: Handle }
 impl Session {
-    fn start() -> Self {
-        let exe = std::env::var("TASKMON_EXE").unwrap_or_else(|_| env!("CARGO_BIN_EXE_taskmon").into());
-        let mut line = wide(&format!("\"{exe}\" --lang en"));
+    fn start(exe: &std::path::Path) -> Self {
+        let mut line = wide(&format!("\"{}\"", exe.display()));
         // SAFETY: plain structures valid when zeroed; every buffer outlives its call.
         unsafe {
             let mut startup: Startup = std::mem::zeroed();
@@ -57,7 +56,7 @@ impl Session {
             for (which, _) in ours { SetStdHandle(which, std::ptr::null_mut()); }
             const CREATE_NEW_CONSOLE: u32 = 0x10;
             assert_ne!(CreateProcessW(std::ptr::null(), line.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, CREATE_NEW_CONSOLE,
-                std::ptr::null(), std::ptr::null(), &startup, &mut process), 0, "could not start {exe}");
+                std::ptr::null(), std::ptr::null(), &startup, &mut process), 0, "could not start {}", exe.display());
             FreeConsole();
             let limit = Instant::now() + Duration::from_secs(15);
             while AttachConsole(process.pid) == 0 {
@@ -142,8 +141,15 @@ fn first_pid(rows: &[String]) -> Option<u32> {
 }
 
 #[test]
-fn keys_mouse_resize_and_ctrl_c() {
-    let s = Session::start();
+fn keys_mouse_resize_settings_and_ctrl_c() {
+    // A copy in its own folder, so the settings of whoever runs the test are neither used nor changed.
+    let folder = std::env::temp_dir().join(format!("taskmon-test-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (exe, file) = (folder.join("taskmon.exe"), folder.join("taskmon.ini"));
+    std::fs::copy(std::env::var("TASKMON_EXE").unwrap_or_else(|_| env!("CARGO_BIN_EXE_taskmon").into()), &exe).unwrap();
+    let saved = |text: &str| std::fs::read_to_string(&file).is_ok_and(|s| s.contains(text));
+
+    let s = Session::start(&exe);
     s.resize(110, 32);
     s.wait("first sample", |r| header(r).is_some_and(|(_, h)| !h.contains("PROCESS (0)")));
 
@@ -168,14 +174,28 @@ fn keys_mouse_resize_and_ctrl_c() {
         s.wait("the panel follows the new size", |r| r.len() == height && r[0].contains("RUST TERMINAL TASK MONITOR")
             && r[height - 1].contains("move") && header(r).is_some_and(|(_, h)| h.contains("RAM MiB") && h.trim_end().chars().count() + 4 > width));
     }
+    assert!(saved("colors = night") && saved("language = en"), "the settings file was not created with the defaults");
+    s.key(0x53, b's'.into(), 0);
+    s.wait("S opens the settings", |r| r.iter().any(|r| r.contains("SETTINGS")));
+    s.key(0x28, 0, 0x100); // down
+    s.key(0x27, 0, 0x100); // right
+    s.wait("the right arrow changes the colors", |r| r.iter().any(|r| r.contains("Amber")));
+    s.wait("the change is saved", |_| saved("colors = amber"));
+    s.key(0x1b, 0x1b, 0);
+    s.wait("Esc closes the settings", |r| r.iter().all(|r| !r.contains("SETTINGS")));
+    s.key(0x4c, b'l'.into(), 0);
+    s.wait("L switches the language", |r| r.iter().any(|r| r.contains("PROCESO (")));
     s.key(0x43, 3, 8);
     s.assert_clean_exit("Ctrl+C as a key");
     drop(s);
+    assert!(saved("language = es"), "the last change was not saved on exit");
 
-    let s = Session::start();
-    s.wait("second start", |r| header(r).is_some());
+    let s = Session::start(&exe);
+    s.wait("the second start uses the file", |r| r.iter().any(|r| r.contains("PROCESO (")));
     // SAFETY: this process ignores the signal it is about to send to its own console.
     unsafe { SetConsoleCtrlHandler(std::ptr::null(), 1); assert_ne!(GenerateConsoleCtrlEvent(0, 0), 0); }
     s.assert_clean_exit("Ctrl+C as a signal");
-    println!("keys, header click, wheel, two sizes and both kinds of Ctrl+C: ok");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&folder);
+    println!("keys, header click, wheel, two sizes, settings file and both kinds of Ctrl+C: ok");
 }

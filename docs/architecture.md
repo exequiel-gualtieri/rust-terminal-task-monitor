@@ -10,6 +10,7 @@ windows.rs ──> model.rs ──> tui.rs ──> console.rs ──> terminal
 | `src/windows.rs` | Windows calls that read processes, CPU and memory |
 | `src/gpu.rs` | Performance counters and memory of the graphics card |
 | `src/model.rs` | Turns accumulated times into percentages. No system calls |
+| `src/settings.rs` | Settings: values, steps and the text of `taskmon.ini`. No system calls |
 | `src/tui.rs` | Panel state, animation and drawing. Produces ANSI text and never calls Windows |
 | `src/console.rs` | Console mode, size, keyboard, mouse and output. Restores everything on exit |
 | `src/main.rs` | Options, sampling thread and frame loop |
@@ -33,6 +34,11 @@ It has its own thread because opening the counters can take a third of a second.
 Numbers and bars approach their real value exponentially, based on elapsed time. CPU and RAM graphs store a reading every 250 ms and interpolate between two real ones, so they run about 0.3 s behind.
 
 Each frame is compared with the previous one and only the cells that changed are sent. Even so, the main cost is not this program but the console: every repaint costs about the same, whatever its size. Sending half the data saved nothing measurable, while halving the frames halved the CPU. That is why the panel runs at 15 frames per second and goes up to 30 for 1.5 seconds after a key, click or wheel step.
+
+## Settings
+`main.rs` reads `taskmon.ini` when the panel opens, or creates it with the defaults. Unknown or invalid values keep their default. A change is written one second later, or on exit, so going through several values writes once. Command line options change the running settings but only what you change in the panel reaches the file. A file that exists but cannot be read is never overwritten. Text mode does not use the file.
+
+Hiding the GPU also stops reading it and closes its counters.
 
 ## Drawing modes
 | Mode | Resolution per cell | Needs |

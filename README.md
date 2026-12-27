@@ -14,7 +14,7 @@
 
 - **Made to be looked at.** Graphs move, bars grow and shrink, and color tells you what is busy before you read a number.
 - **Detailed.** 2x4 dots per character. CPU and RAM are sampled four times a second, and the GPU twice.
-- **Careful.** Read-only: it never ends processes, asks for administrator rights, uses the network or writes to disk.
+- **Careful.** Read-only: it never ends processes, asks for administrator rights, or uses the network. The only file it writes is its own settings.
 - **No third-party dependencies.** Just Rust and the Windows API.
 
 ## Install
@@ -36,15 +36,21 @@ cargo build --release
 | `C` `G` `M` `P` `N`, or click a header | Sort by CPU, GPU, RAM, PID or name. Repeat to reverse |
 | `D` | Switch between fine dots and blocks |
 | `+` `-` | Show less or more time in the graphs |
+| `S` | Settings, next to the list. Arrows or clicks change them. `Esc` closes them |
 | `Space` | Pause |
 | `A` | ASCII only |
 | `L` | English or Spanish |
 | `Q` `Esc` `Ctrl+C` | Quit |
 
+### Settings
+Language, colors (night, amber, light or high contrast), graph mode, time shown, motion, reading interval and GPU. Changes show at once and are saved in `taskmon.ini`, next to `taskmon.exe`. The program creates that file with the default values the first time it opens; you can also edit it by hand or delete it to start over. If the folder is read-only, the settings work but are not kept.
+
+These options win over the file and are not saved:
+
 | Option | Effect |
 |---|---|
-| `--ascii` | Start in ASCII mode |
-| `--lang es` | Start in Spanish |
+| `--ascii` | Draw with ASCII only |
+| `--lang es` | Spanish |
 | `--smooth` | Always 30 frames per second, at about twice the CPU cost |
 | `--plain` | Continuous text, no panel. Also used when the output is redirected |
 | `--once`, `--samples 1..300` | One or several samples as text |

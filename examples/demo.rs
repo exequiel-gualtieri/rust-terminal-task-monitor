@@ -6,6 +6,9 @@
 #[path = "../src/model.rs"]
 mod model;
 #[allow(dead_code)]
+#[path = "../src/settings.rs"]
+mod settings;
+#[allow(dead_code)]
 #[path = "../src/tui.rs"]
 mod tui;
 mod simulation;
@@ -18,7 +21,7 @@ const WIDTH: usize = 110;
 const HEIGHT: usize = 30;
 const FPS: u64 = 30;
 const WARM_UP: u64 = 30; // seconds beforehand, to start with a full graph
-const LENGTH: u64 = 18;
+const LENGTH: u64 = 21;
 /// Load of the process that appears halfway through.
 fn burst(t: f64) -> f64 {
     let t = t - WARM_UP as f64;
@@ -33,10 +36,11 @@ fn main() -> std::io::Result<()> {
         None => Box::new(std::io::stdout()),
     };
     if file.is_none() { write!(out, "\x1b[?1049h\x1b[?25l\x1b[2J")?; }
-    let (mut app, mut canvas, mut text) = (App::new(false, true, tui::Lang::En), Canvas::new(WIDTH, HEIGHT), String::new());
+    let (mut app, mut canvas, mut text) = (App::new(settings::Settings::default(), true), Canvas::new(WIDTH, HEIGHT), String::new());
     // Second of the tour, key and repetitions.
     let mut script = vec![(5.0, Input::Down, 3), (7.0, Input::Char('g'), 1), (8.4, Input::Char('m'), 1), (9.4, Input::Wheel(2), 1), (10.2, Input::Home, 1),
-        (10.8, Input::Char('c'), 1), (12.5, Input::Char('d'), 1), (14.5, Input::Char('a'), 1), (16.5, Input::Char('a'), 1)];
+        (10.8, Input::Char('c'), 1), (12.3, Input::Char('d'), 1), (13.6, Input::Char('a'), 1), (14.9, Input::Char('a'), 1),
+        (15.4, Input::Char('s'), 1), (15.9, Input::Down, 1), (16.4, Input::Right, 1), (17.4, Input::Right, 1), (18.4, Input::Right, 1), (19.4, Input::Right, 1), (20.2, Input::Char('s'), 1)];
     let start = Instant::now();
     for frame in 0..(WARM_UP + LENGTH) * FPS {
         let t = frame as f64 / FPS as f64;

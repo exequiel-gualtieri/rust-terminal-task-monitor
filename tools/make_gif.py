@@ -61,7 +61,7 @@ def main():
     font = ImageFont.truetype(sys.argv[2], 15)
     screen = pyte.Screen(COLS, ROWS)
     stream = pyte.Stream(screen)
-    graph = "split[a][b];[a]palettegen=max_colors=160:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle"
+    graph = "split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle"
     ffmpeg = subprocess.Popen(
         ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{COLS * CW}x{ROWS * CH}",
          "-r", str(FPS), "-i", "-", "-vf", graph, "-loop", "0", "docs/demo.gif"], stdin=subprocess.PIPE)

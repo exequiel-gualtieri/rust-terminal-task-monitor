@@ -1,6 +1,7 @@
 #[cfg(windows)] mod gpu;
 mod model;
 #[cfg(windows)] mod console;
+#[cfg(any(windows, test))] mod settings;
 #[cfg(any(windows, test))] mod tui;
 #[cfg(windows)] mod windows;
 
@@ -12,31 +13,40 @@ fn main(){eprintln!("This monitor only runs on Windows. To see the interface wit
 #[cfg(windows)]
 fn run()->Result<(),String>{
     use model::{GpuSample,Sampler,Snapshot};
-    use std::{sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},thread,time::{Duration,Instant},io::{self,Write}};
+    use settings::{Drawing,Item,Lang,Settings};
+    use std::{sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},thread,time::{Duration,Instant},io::{self,Write}};
     let mut args=std::env::args().skip(1);
     let mut limit=None;
-    let mut interval=1000u64;
-    let (mut plain,mut ascii,mut smooth,mut lang)=(false,false,false,tui::Lang::En);
+    let mut plain=false;
+    // Options apply to this run only: they win over the file and are not saved.
+    let (mut given,mut options)=(Vec::new(),Settings::default());
     while let Some(a)=args.next(){
         match a.as_str(){
             "--once"=>limit=Some(1u64),
             "--samples" => {let n=args.next().ok_or("Missing number of samples")?.parse::<u64>().map_err(|_|"Invalid number")?;
                 if !(1..=300).contains(&n){return Err("Use 1..300 samples".into())}limit=Some(n);},
-            "--interval-ms"=>{interval=args.next().ok_or("Missing interval")?.parse().map_err(|_|"Invalid interval")?;
-                if !(500..=5000).contains(&interval){return Err("Interval: 500..5000 ms".into())}},
+            "--interval-ms"=>{options.interval=args.next().ok_or("Missing interval")?.parse().map_err(|_|"Invalid interval")?;given.push(Item::Interval);
+                if !(500..=5000).contains(&options.interval){return Err("Interval: 500..5000 ms".into())}},
             "--plain"=>plain=true,
-            "--ascii"=>ascii=true,
-            "--smooth"=>smooth=true,
-            "--lang"=>lang=match args.next().as_deref(){Some("en")=>tui::Lang::En,Some("es")=>tui::Lang::Es,_=>return Err("--lang: use en or es".into())},
-            "--help"|"-h"=>{println!("taskmon [--ascii] [--lang en|es] [--smooth] [--plain | --once | --samples 1..300] [--interval-ms 500..5000]\nNo arguments: animated panel. Q, Esc or Ctrl+C to quit.\n--ascii: draw with ASCII characters only.\n--smooth: always 30 frames per second. Uses about twice the CPU.\n--lang: panel language. Press L to switch it.\n--plain: continuous text, no panel. Also used when the output is redirected.\n\nCopyright (C) 2026 Exequiel Gualtieri. License AGPL-3.0-only. No warranty.");return Ok(())},
+            "--ascii"=>{options.drawing=Drawing::Ascii;given.push(Item::Drawing);},
+            "--smooth"=>{options.smooth=true;given.push(Item::Smooth);},
+            "--lang"=>{options.lang=match args.next().as_deref(){Some("en")=>Lang::En,Some("es")=>Lang::Es,_=>return Err("--lang: use en or es".into())};given.push(Item::Lang);},
+            "--help"|"-h"=>{println!("taskmon [--ascii] [--lang en|es] [--smooth] [--plain | --once | --samples 1..300] [--interval-ms 500..5000]\nNo arguments: animated panel. Q, Esc or Ctrl+C to quit.\n--ascii: draw with ASCII characters only.\n--smooth: always 30 frames per second. Uses about twice the CPU.\n--lang: panel language. Press L to switch it.\n--plain: continuous text, no panel. Also used when the output is redirected.\n\nPress S in the panel for the settings. They are saved in taskmon.ini, next to the program;\nthese options win over that file and are not saved.\n\nCopyright (C) 2026 Exequiel Gualtieri. License AGPL-3.0-only. No warranty.");return Ok(())},
             _=>return Err(format!("Unknown option: {}",model::clean_name(&a))),
         }
     }
 
+    let mut screen=if limit.is_none()&&!plain{console::Console::open()}else{None};
+    // Text mode ignores the file and does not create it.
+    let mut store=if screen.is_some(){Some(Store::open())}else{None};
+    let mut start=store.as_ref().map_or(options,|s|s.settings);
+    for item in given{start.copy(item,&options);}
+    let live=Arc::new(Live{interval:AtomicU64::new(start.interval),gpu:AtomicBool::new(start.gpu)});
+
     // One overwriteable snapshot; no unbounded channel or history.
     let latest=Arc::new(Mutex::new(None::<Snapshot>));
     let stop=Arc::new(AtomicBool::new(false));
-    let (writer,halt)=(Arc::clone(&latest),Arc::clone(&stop));
+    let (writer,halt,now)=(Arc::clone(&latest),Arc::clone(&stop),Arc::clone(&live));
     let worker=thread::Builder::new().name("read-only-sampler".into()).spawn(move||{
         let mut sampler=Sampler::default();
         while !halt.load(Ordering::Acquire){
@@ -45,7 +55,7 @@ fn run()->Result<(),String>{
             let snapshot=sampler.reconcile(raw,t.elapsed().as_secs_f64()*1000.0);
             if let Ok(mut slot)=writer.try_lock(){*slot=Some(snapshot);}
             // Never catch up with back-to-back samples after a slow sweep.
-            let wait=Duration::from_millis(interval).saturating_sub(t.elapsed()).max(Duration::from_millis(100));
+            let wait=Duration::from_millis(now.interval.load(Ordering::Relaxed)).saturating_sub(t.elapsed()).max(Duration::from_millis(100));
             thread::park_timeout(wait);
         }
     }).map_err(|e|format!("Could not start the sampler: {e}"))?;
@@ -54,11 +64,14 @@ fn run()->Result<(),String>{
     // It is not joined on exit for the same reason. The outer None means there is nothing new.
     const GPU_PERIOD:Duration=Duration::from_millis(500);
     let card=Arc::new(Mutex::new(None::<Option<GpuSample>>));
-    let (writer,halt)=(Arc::clone(&card),Arc::clone(&stop));
+    let (writer,halt,now)=(Arc::clone(&card),Arc::clone(&stop),Arc::clone(&live));
     let _=thread::Builder::new().name("gpu-sampler".into()).spawn(move||{
-        let mut source=gpu::Gpu::open();
+        let mut source=None;
         while !halt.load(Ordering::Acquire){
             let t=Instant::now();
+            // Hidden: nothing is read, and the counters are closed.
+            if !now.gpu.load(Ordering::Relaxed){source=None;thread::sleep(Duration::from_millis(200));continue}
+            if source.is_none(){source=gpu::Gpu::open();}
             let sample=source.as_mut().and_then(gpu::Gpu::read);
             if let Ok(mut slot)=writer.lock(){*slot=Some(sample);}
             if source.is_none(){return}
@@ -66,15 +79,15 @@ fn run()->Result<(),String>{
         }
     });
 
-    if limit.is_none()&&!plain{
-        if let Some(mut screen)=console::Console::open(){
-            let result=panel(&mut screen,&latest,&card,&worker,ascii,lang,smooth);
-            stop.store(true,Ordering::Release);worker.thread().unpark();
-            drop(screen);
-            let _=worker.join();
-            return result;
-        }
+    if let (Some(screen),Some(store))=(&mut screen,&mut store){
+        let app=tui::App::new(start,screen.has_braille());
+        let result=panel(screen,app,&latest,&card,&worker,&live,store);
+        stop.store(true,Ordering::Release);worker.thread().unpark();
+        store.save();
+        let _=worker.join();
+        return result;
     }
+    drop(screen);
     let mut output=io::BufWriter::new(io::stdout().lock());
     let mut shown=0u64;
     let mut graphics=None;
@@ -95,16 +108,44 @@ fn run()->Result<(),String>{
     Ok(())
 }
 
+/// Settings that the sampling threads follow while running.
+#[cfg(windows)]
+struct Live{interval:std::sync::atomic::AtomicU64,gpu:std::sync::atomic::AtomicBool}
+
+/// taskmon.ini, next to the program. It is the only file this program writes.
+#[cfg(windows)]
+struct Store{path:Option<std::path::PathBuf>,settings:settings::Settings,pending:Option<std::time::Instant>,state:tui::Storage}
+#[cfg(windows)]
+impl Store{
+    /// Reads the file, or creates it with the default values.
+    fn open()->Self{
+        let path=std::env::current_exe().ok().map(|p|p.with_file_name("taskmon.ini"));
+        let mut store=Self{path,settings:settings::Settings::default(),pending:None,state:tui::Storage::Saved};
+        match store.path.as_ref().map(std::fs::read){
+            Some(Ok(bytes))=>store.settings=settings::Settings::parse(&String::from_utf8_lossy(&bytes)),
+            Some(Err(e)) if e.kind()==std::io::ErrorKind::NotFound=>store.write(),
+            // It exists but cannot be read: better not to write over it.
+            _=>{store.path=None;store.state=tui::Storage::Failed;}
+        }
+        store
+    }
+    fn write(&mut self){
+        self.pending=None;
+        let done=self.path.as_ref().is_some_and(|p|std::fs::write(p,self.settings.text()).is_ok());
+        self.state=if done{tui::Storage::Saved}else{tui::Storage::Failed};
+    }
+    fn save(&mut self){if self.pending.is_some(){self.write();}}
+}
+
 /// Panel loop. The main cost is each repaint of the console, not its size:
 /// 15 frames per second at rest and 30 while in use. Only what changes is written.
 #[cfg(windows)]
-fn panel(screen:&mut console::Console,latest:&std::sync::Mutex<Option<model::Snapshot>>,card:&std::sync::Mutex<Option<Option<model::GpuSample>>>,worker:&std::thread::JoinHandle<()>,ascii:bool,lang:tui::Lang,smooth:bool)->Result<(),String>{
-    use std::time::{Duration,Instant};
+fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<Option<model::Snapshot>>,card:&std::sync::Mutex<Option<Option<model::GpuSample>>>,worker:&std::thread::JoinHandle<()>,live:&Live,store:&mut Store)->Result<(),String>{
+    use std::{sync::atomic::Ordering,time::{Duration,Instant}};
     const FAST:Duration=Duration::from_millis(33);
     const CALM:Duration=Duration::from_millis(66);
     const ACTIVE:Duration=Duration::from_millis(1500);
     let mut last_input=None::<Instant>;
-    let mut app=tui::App::new(ascii,screen.has_braille(),lang);
     let (w,h)=screen.size();
     let mut canvas=tui::Canvas::new(w,h);
     let (mut events,mut text)=(Vec::new(),String::new());
@@ -125,12 +166,22 @@ fn panel(screen:&mut console::Console,latest:&std::sync::Mutex<Option<model::Sna
         screen.read(&mut events);
         if !events.is_empty(){last_input=Some(now);}
         for e in events.drain(..){if !app.handle(e,now){return Ok(())}}
+        let changes=app.take_changes();
+        if !changes.is_empty(){
+            for item in changes{store.settings.copy(item,&app.settings);}
+            store.pending=Some(now);
+            live.gpu.store(app.settings.gpu,Ordering::Relaxed);
+            if live.interval.swap(app.settings.interval,Ordering::Relaxed)!=app.settings.interval{worker.thread().unpark();}
+        }
+        // Waits a moment, so going through several values writes the file once.
+        if store.pending.is_some_and(|t|now-t>Duration::from_secs(1)){store.write();}
+        app.storage=store.state;
         let (w,h)=screen.size();
         if (w,h)!=(canvas.width,canvas.height){canvas=tui::Canvas::new(w,h);screen.write("\x1b[0m\x1b[2J");}
         app.draw(&mut canvas,now);
         canvas.flush(&mut text);
         if !screen.write(&text){return Err("Output not available".into())}
-        next+=if smooth||last_input.is_some_and(|t|t.elapsed()<ACTIVE){FAST}else{CALM};
+        next+=if app.settings.smooth||last_input.is_some_and(|t|t.elapsed()<ACTIVE){FAST}else{CALM};
         let now=Instant::now();
         if next<now{next=now;} // no bursts to catch up on frames
         std::thread::sleep(next-now);

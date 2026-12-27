@@ -109,10 +109,11 @@ function setUp(main, lenses) {
   const names = {
     c: t("Sorted by CPU", "Orden por CPU"), m: t("Sorted by RAM", "Orden por RAM"), n: t("Sorted by name", "Orden por nombre"), p: t("Sorted by PID", "Orden por PID"),
     g: t("Sorted by GPU", "Orden por GPU"), d: t("Graph detail changed", "Cambia el detalle de las gráficas"), a: t("ASCII mode switched", "Cambia el modo ASCII"), l: t("Panel language switched", "Cambia el idioma del panel"),
+    s: t("Settings opened or closed. Arrows choose and change", "Ajustes abiertos o cerrados. Las flechas eligen y cambian"),
     "+": t("Less time, more detail", "Menos tiempo, más detalle"), "-": t("More time visible", "Más tiempo visible"),
   };
   const press = key => { wasm.demo_key(main.demo, typeof key === "number" ? key : key.charCodeAt(0)); if (names[key]) say(names[key]); main.render(); };
-  const MOVES = { ArrowUp: 1, ArrowDown: 2, PageUp: 3, PageDown: 4, Home: 5, End: 6 };
+  const MOVES = { ArrowUp: 1, ArrowDown: 2, PageUp: 3, PageDown: 4, Home: 5, End: 6, ArrowLeft: 7, ArrowRight: 8, Enter: 13 };
   box.addEventListener("keydown", e => {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     const key = e.key.toLowerCase();

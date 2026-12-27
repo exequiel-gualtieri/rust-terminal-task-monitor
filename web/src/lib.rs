@@ -7,9 +7,13 @@ mod model;
 #[path = "../../examples/simulation/mod.rs"]
 mod simulation;
 #[allow(dead_code)]
+#[path = "../../src/settings.rs"]
+mod settings;
+#[allow(dead_code)]
 #[path = "../../src/tui.rs"]
 mod tui;
 use std::time::{Duration, Instant};
+use settings::{Drawing, Lang, Settings};
 use tui::{App, Canvas, Input};
 
 const WARM_UP: f64 = 30.0;
@@ -34,7 +38,7 @@ impl Demo {
         if t >= self.next_rows {
             self.sequence += 1;
             self.app.ingest(simulation::snapshot(t, burst, self.sequence), now);
-            self.next_rows = t + 1.0;
+            self.next_rows = t + self.app.settings.interval as f64 / 1000.0;
         }
         if t >= self.next_gpu {
             self.app.ingest_gpu(Some(simulation::gpu(t, burst)), now);
@@ -50,7 +54,8 @@ pub extern "C" fn demo_new(columns: usize, rows: usize, style: u32, spanish: u32
     // This target has no clock and Instant::now() fails: the page provides the time.
     // SAFETY: here Instant is a duration from a fixed origin, and all zeros is the zero duration.
     let zero: Instant = unsafe { std::mem::zeroed() };
-    let mut demo = Demo { app: App::new(style == 2, style == 0, if spanish == 0 { tui::Lang::En } else { tui::Lang::Es }), canvas: Canvas::new(columns, rows), text: String::new(),
+    let settings = Settings { lang: if spanish == 0 { Lang::En } else { Lang::Es }, drawing: [Drawing::Auto, Drawing::Blocks, Drawing::Ascii][style.min(2) as usize], ..Settings::default() };
+    let mut demo = Demo { app: App::new(settings, true), canvas: Canvas::new(columns, rows), text: String::new(),
         origin: zero + Duration::from_secs(3600), time: 0.0, next_graph: 0.0, next_rows: 0.0, next_gpu: 0.0, sequence: 0, burst_at: WARM_UP + 2.0 };
     // Starts with a full graph.
     for i in 0..(WARM_UP * 15.0) as u32 { demo.advance(f64::from(i) / 15.0); }
@@ -78,13 +83,13 @@ pub unsafe extern "C" fn demo_frame(demo: *mut Demo, seconds: f64) -> usize {
 /// See `demo_resize`. The text is valid until the next frame.
 #[no_mangle]
 pub unsafe extern "C" fn demo_text(demo: *const Demo) -> *const u8 { (*demo).text.as_ptr() }
-/// Movement keys from 1 to 6; the rest are characters.
+/// Movement keys from 1 to 8 and Enter; the rest are characters.
 /// # Safety
 /// See `demo_resize`.
 #[no_mangle]
 pub unsafe extern "C" fn demo_key(demo: *mut Demo, code: u32) {
     let input = match code {
-        1 => Input::Up, 2 => Input::Down, 3 => Input::PageUp, 4 => Input::PageDown, 5 => Input::Home, 6 => Input::End,
+        1 => Input::Up, 2 => Input::Down, 3 => Input::PageUp, 4 => Input::PageDown, 5 => Input::Home, 6 => Input::End, 7 => Input::Left, 8 => Input::Right, 13 => Input::Enter,
         _ => match char::from_u32(code) { Some(c) if !matches!(c, 'q' | 'Q') => Input::Char(c), _ => return },
     };
     let now = (*demo).now();

@@ -1,5 +1,5 @@
 //! Made-up processes for the terminal demo and the website. Reads nothing from the computer.
-use crate::model::{ProcessRow, Snapshot};
+use crate::model::{GpuSample, ProcessRow, Snapshot};
 
 const TOTAL_RAM: f64 = 32.0;
 const NAMES: [&str; 12] = ["browser.exe", "editor.exe", "explorer.exe", "svchost.exe", "music.exe", "dwm.exe",
@@ -25,4 +25,13 @@ pub fn snapshot(t: f64, burst: f64, sequence: u64) -> Snapshot {
     if burst > 0.0 { rows.push(row(9120, "compiler.exe", 58.0 * burst, 260.0 + 1900.0 * burst)); }
     let (cpu, memory) = global(t, burst);
     Snapshot { sequence, sample_ms: 3.0 + wave(t, 5.0), cpu: Some(cpu), memory, rows, truncated: false, enumeration_ok: true }
+}
+
+/// Graphics card: the editor, the browser and the window manager use it all the time.
+pub fn gpu(t: f64, burst: f64) -> GpuSample {
+    let round = |v: f64| (v * 10.0).round() / 10.0;
+    let processes: std::collections::HashMap<u32, f64> = [(1000, 4.0 + 22.0 * wave(t * 1.4, 1.0)), (1004, 2.0 + 14.0 * wave(t, 4.0)), (1020, 2.0 + 5.0 * wave(t * 2.0, 2.5)),
+        (1016, 1.5 * wave(t, 6.0)), (9120, 34.0 * burst)].into_iter().map(|(pid, v)| (pid, round(v))).filter(|p| p.1 > 0.0).collect();
+    let used = 2.1 + 0.5 * wave(t, 3.0) + 1.8 * burst;
+    GpuSample { total: Some(processes.values().sum::<f64>().min(100.0)), memory: Some(((used * 1073741824.0) as u64, 8 << 30)), processes }
 }

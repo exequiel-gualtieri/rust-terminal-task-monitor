@@ -95,7 +95,7 @@ function setUp(main, lenses) {
   fit();
   let last = box.clientWidth;
   new ResizeObserver(() => { if (box.clientWidth !== last) { last = box.clientWidth; fit(); } }).observe(box);
-  for (const lens of lenses) lens.fit(56, 18, lens.screen.canvas.clientWidth);
+  for (const lens of lenses) lens.fit(100, 18, lens.screen.canvas.clientWidth);
 
   const all = [main, ...lenses];
   const seen = new IntersectionObserver(entries => { for (const e of entries) all.find(p => p.screen.canvas === e.target).visible = e.isIntersecting; });
@@ -108,7 +108,7 @@ function setUp(main, lenses) {
   };
   const names = {
     c: t("Sorted by CPU", "Orden por CPU"), m: t("Sorted by RAM", "Orden por RAM"), n: t("Sorted by name", "Orden por nombre"), p: t("Sorted by PID", "Orden por PID"),
-    g: t("Graph detail changed", "Cambia el detalle de las gráficas"), a: t("ASCII mode switched", "Cambia el modo ASCII"), l: t("Panel language switched", "Cambia el idioma del panel"),
+    g: t("Sorted by GPU", "Orden por GPU"), d: t("Graph detail changed", "Cambia el detalle de las gráficas"), a: t("ASCII mode switched", "Cambia el modo ASCII"), l: t("Panel language switched", "Cambia el idioma del panel"),
     "+": t("Less time, more detail", "Menos tiempo, más detalle"), "-": t("More time visible", "Más tiempo visible"),
   };
   const press = key => { wasm.demo_key(main.demo, typeof key === "number" ? key : key.charCodeAt(0)); if (names[key]) say(names[key]); main.render(); };
@@ -179,7 +179,7 @@ try {
   console.error(error);
   const image = new Image(990, 540);
   image.src = "/demo.png";
-  image.alt = t("The panel: CPU and RAM graphs above a process list with colored bars", "El panel: gráficas de CPU y RAM sobre una lista de procesos con barras de color");
+  image.alt = t("The panel: CPU, GPU and RAM graphs above a process list with colored bars", "El panel: gráficas de CPU, GPU y RAM sobre una lista de procesos con barras de color");
   document.getElementById("pantalla").replaceWith(image);
   document.getElementById("panel-ayuda").textContent = t("Your browser could not open the interactive demo. This is a picture of the panel with made-up processes.", "Tu navegador no ha podido abrir la demo interactiva. Esta es una imagen del panel con procesos inventados.");
 }

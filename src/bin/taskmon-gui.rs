@@ -1,6 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(windows)] #[path="../model.rs"] mod model;
+#[cfg(windows)] #[allow(dead_code)] #[path="../model.rs"] mod model; // the graphics card is only for the terminal
 #[cfg(windows)] #[path="../windows.rs"] mod windows;
 
 #[cfg(not(windows))]
@@ -80,6 +80,7 @@ extern "system"{
     fn SetWindowTextW(hwnd:H,text:*const u16)->i32;
     fn InvalidateRect(hwnd:H,rect:*const Rect,erase:i32)->i32;
     fn LoadCursorW(inst:H,name:*const u16)->H;
+    fn LoadIconW(inst:H,name:*const u16)->H;
     fn SetFocus(hwnd:H)->H;
     fn DestroyWindow(hwnd:H)->i32;
     fn MessageBoxW(hwnd:H,text:*const u16,caption:*const u16,flags:u32)->i32;
@@ -386,7 +387,7 @@ pub fn run()->Result<(),()>{
     if instance.is_null(){return Err(())}
     let icc=InitCommonControls{size:size_of::<InitCommonControls>() as u32,classes:1};
     if unsafe{InitCommonControlsEx(&icc)}==0{return Err(())}
-    let cls=WndClass{style:0,proc:Some(wndproc),cls_extra:0,wnd_extra:0,instance,icon:null_mut(),
+    let cls=WndClass{style:0,proc:Some(wndproc),cls_extra:0,wnd_extra:0,instance,icon:unsafe{LoadIconW(instance,1usize as *const u16)},
         cursor:unsafe{LoadCursorW(null_mut(),32512usize as *const u16)},background:6usize as H,
         menu:std::ptr::null(),class:name.as_ptr()};
     if unsafe{RegisterClassW(&cls)}==0{return Err(())}

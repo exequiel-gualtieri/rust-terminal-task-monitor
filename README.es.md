@@ -13,7 +13,7 @@
 </div>
 
 - **Pensado para verse.** Las gráficas se mueven, las barras crecen y bajan, y el color dice qué va cargado antes de leer un número.
-- **Detallado.** 2x4 puntos por carácter, con CPU y RAM leídas cuatro veces por segundo.
+- **Detallado.** 2x4 puntos por carácter, con CPU y RAM leídas cuatro veces por segundo, y la GPU dos.
 - **Prudente.** Solo lectura: no cierra procesos, no pide administrador, no usa la red y no escribe en el disco.
 - **Sin dependencias de terceros.** Rust y las funciones de Windows.
 
@@ -26,8 +26,8 @@ Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior: `cargo bui
 | Tecla | Acción |
 |---|---|
 | Flechas, `Re Pág` `Av Pág` `Inicio` `Fin`, rueda | Moverse por la lista |
-| `C` `M` `P` `N`, o clic en la cabecera | Ordenar por CPU, RAM, PID o nombre. Repite para invertir |
-| `G` | Alternar puntos finos y bloques |
+| `C` `G` `M` `P` `N`, o clic en la cabecera | Ordenar por CPU, GPU, RAM, PID o nombre. Repite para invertir |
+| `D` | Alternar puntos finos y bloques |
 | `+` `-` | Ver menos o más tiempo |
 | `Espacio` | Pausar |
 | `A` | Solo ASCII |
@@ -37,12 +37,14 @@ Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior: `cargo bui
 `--smooth` mantiene siempre 30 fotogramas por segundo, con cerca del doble de CPU. El resto de opciones, con `--help`.
 
 ## Comparado con el Administrador de tareas
+Medido con la versión 0.1.0, que no leía la GPU.
+
 | | CPU, parte de un núcleo | Memoria |
 |---|---|---|
 | Administrador de tareas | 8,6 a 9,5 % | 230 MB |
 | Este monitor, **con la consola que lo dibuja** | 5,0 a 5,6 % | 24 MB |
 
-Los dos a la vez en un PC con 14 procesadores lógicos, el 27 de diciembre de 2026: dos pruebas de 40 segundos para la CPU y otras aparte para la memoria (*working set*). El panel iba en la consola clásica a 15 fotogramas por segundo, su ritmo normal; sube a 30 mientras lo usas. No se midieron la GPU ni el trabajo del escritorio, y el Administrador de tareas hace muchas más cosas. El resultado cambia mucho según el estado del equipo: mide el tuyo con `tools\measure-cost.cmd`.
+Los dos a la vez en un PC con 14 procesadores lógicos, el 27 de diciembre de 2026: dos pruebas de 40 segundos para la CPU y otras aparte para la memoria (*working set*). El panel iba en la consola clásica a 15 fotogramas por segundo, su ritmo normal; sube a 30 mientras lo usas. No se midieron el trabajo de la GPU ni el trabajo del escritorio, y el Administrador de tareas hace muchas más cosas. El resultado cambia mucho según el estado del equipo: mide el tuyo con `tools\measure-cost.cmd`.
 
 Todos los resultados, también los que gana el Administrador de tareas: [docs/benchmarks.md](docs/benchmarks.md) (en inglés).
 

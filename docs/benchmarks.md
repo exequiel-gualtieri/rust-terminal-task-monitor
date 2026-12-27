@@ -1,6 +1,6 @@
 # Benchmarks
 
-Comparison with Windows Task Manager on December 27, 2026. Everything measured is here, including the runs this program did not win.
+Comparison with Windows Task Manager on December 27, 2026. All of it is from version 0.1.0, which did not read the GPU. Everything measured is here, including the runs this program did not win.
 
 ## Summary
 | | CPU, share of one core | Memory |
@@ -14,7 +14,7 @@ About 40% less CPU and almost 10 times less memory, on this PC and under these c
 - One PC with 14 logical processors. Task Manager and the monitor were open at the same time.
 - The panel ran in the classic Windows console (`conhost.exe`). Its cost is included, because it does most of the work.
 - CPU is the processor time used, as a share of **one** logical processor. Memory is the working set.
-- Not measured: the GPU, desktop compositing (`dwm.exe`) and Windows Terminal.
+- Not measured: the work of the GPU, desktop compositing (`dwm.exe`) and Windows Terminal.
 - Task Manager does much more than this program. This compares the cost of having each one open, not their features.
 
 ## Frame rate test

@@ -9,7 +9,7 @@ mod model;
 #[path = "../src/tui.rs"]
 mod tui;
 mod simulation;
-use simulation::{global, snapshot};
+use simulation::{global, gpu, snapshot};
 use std::io::Write;
 use std::time::{Duration, Instant};
 use tui::{App, Canvas, Input};
@@ -35,8 +35,8 @@ fn main() -> std::io::Result<()> {
     if file.is_none() { write!(out, "\x1b[?1049h\x1b[?25l\x1b[2J")?; }
     let (mut app, mut canvas, mut text) = (App::new(false, true, tui::Lang::En), Canvas::new(WIDTH, HEIGHT), String::new());
     // Second of the tour, key and repetitions.
-    let mut script = vec![(5.0, Input::Down, 3), (7.5, Input::Char('m'), 1), (9.0, Input::Wheel(2), 1), (10.2, Input::Home, 1),
-        (10.8, Input::Char('c'), 1), (12.5, Input::Char('g'), 1), (14.5, Input::Char('a'), 1), (16.5, Input::Char('a'), 1)];
+    let mut script = vec![(5.0, Input::Down, 3), (7.0, Input::Char('g'), 1), (8.4, Input::Char('m'), 1), (9.4, Input::Wheel(2), 1), (10.2, Input::Home, 1),
+        (10.8, Input::Char('c'), 1), (12.5, Input::Char('d'), 1), (14.5, Input::Char('a'), 1), (16.5, Input::Char('a'), 1)];
     let start = Instant::now();
     for frame in 0..(WARM_UP + LENGTH) * FPS {
         let t = frame as f64 / FPS as f64;
@@ -45,6 +45,7 @@ fn main() -> std::io::Result<()> {
         if frame % FPS == 0 {
             app.ingest(snapshot(t, burst(t), frame / FPS + 1), now);
         }
+        if frame % (FPS / 2) == 0 { app.ingest_gpu(Some(gpu(t, burst(t))), now); }
         if frame % 8 == 0 { app.sample(Some(cpu), memory, now); }
         while script.first().is_some_and(|s| t - WARM_UP as f64 >= s.0) {
             let (_, input, times) = script.remove(0);

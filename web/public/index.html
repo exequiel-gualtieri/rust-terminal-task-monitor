@@ -52,15 +52,16 @@
       <h2 id="probar" class="visually-hidden">Try it here</h2>
       <div id="panel" class="panel" tabindex="0" role="application" aria-label="Demo panel" aria-describedby="panel-ayuda">
         <canvas id="pantalla" aria-hidden="true"></canvas>
-        <noscript><img src="/demo.png" alt="The panel: CPU and RAM graphs above a process list with colored bars" width="990" height="540"></noscript>
+        <noscript><img src="/demo.png" alt="The panel: CPU, GPU and RAM graphs above a process list with colored bars" width="990" height="540"></noscript>
       </div>
       <div class="controls" id="controles" hidden>
         <button type="button" class="button" data-burst>Open compiler.exe</button>
         <div class="keys" role="group" aria-label="Panel keys">
           <button type="button" data-key="c"><kbd>C</kbd> CPU</button>
+          <button type="button" data-key="g"><kbd>G</kbd> GPU</button>
           <button type="button" data-key="m"><kbd>M</kbd> RAM</button>
           <button type="button" data-key="n"><kbd>N</kbd> Name</button>
-          <button type="button" data-key="g"><kbd>G</kbd> Detail</button>
+          <button type="button" data-key="d"><kbd>D</kbd> Detail</button>
           <button type="button" data-key="a"><kbd>A</kbd> ASCII</button>
           <button type="button" data-key="+" aria-label="Plus, show less time"><kbd>+</kbd></button>
           <button type="button" data-key="-" aria-label="Minus, show more time"><kbd>-</kbd></button>
@@ -113,7 +114,7 @@
           <tr><th scope="row">Windows Task Manager</th><td>230 MB <meter min="0" max="230" value="230">230 MB</meter></td><td>8.6 to 9.5% <meter min="0" max="9.5" value="9.05">9%</meter></td></tr>
         </tbody>
       </table>
-      <p class="note">Measured on a single PC with both open at once, in the classic console and without counting the GPU. Task Manager does much more, and results change from one computer to another. See <a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/blob/main/docs/benchmarks.md">all the results</a>, including the ones where Task Manager wins.</p>
+      <p class="note">Measured on a single PC with both open at once, in the classic console and without counting the work of the GPU. Task Manager does much more, and results change from one computer to another. These figures are from version 0.1.0, which did not read the GPU. See <a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/blob/main/docs/benchmarks.md">all the results</a>, including the ones where Task Manager wins.</p>
     </div>
   </section>
 

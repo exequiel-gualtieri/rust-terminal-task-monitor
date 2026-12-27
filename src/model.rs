@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub const MAX_PROCESSES: usize = 2048;
 
@@ -93,6 +93,38 @@ impl Sampler {
             memory:raw.memory,rows,truncated:raw.truncated,enumeration_ok:raw.enumeration_ok}
     }
 }
+/// One reading of every graphics card. Percentages follow Task Manager: the busiest engine wins.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GpuSample {
+    /// None until there are two readings to compare.
+    pub total: Option<f64>,
+    pub memory: Option<(u64, u64)>, // used, total bytes of the main card
+    pub processes: HashMap<u32, f64>,
+}
+/// Splits "pid_1234_luid_0x00000000_0x0000d3f4_phys_0_eng_3_engtype_3D" into the PID and the engine.
+pub fn gpu_engine(instance: &str) -> Option<(u32, &str)> {
+    let (pid, rest) = instance.strip_prefix("pid_")?.split_once('_')?;
+    let engine = rest.split_once("_engtype").map_or(rest, |x| x.0);
+    engine.starts_with("luid_").then_some(())?;
+    Some((pid.parse().ok()?, engine))
+}
+/// Adds the use of each engine by every process. An engine cannot be more than 100% busy.
+pub fn gpu_usage<'a>(readings: impl Iterator<Item = (&'a str, f64)>) -> (f64, HashMap<u32, f64>) {
+    let (mut engines, mut processes) = (HashMap::<&str, f64>::new(), HashMap::<u32, f64>::new());
+    for (instance, value) in readings {
+        let Some((pid, engine)) = gpu_engine(instance) else { continue };
+        if !value.is_finite() || value <= 0.0 { continue; }
+        *engines.entry(engine).or_default() += value;
+        let most = processes.entry(pid).or_default();
+        *most = most.max(value.min(100.0));
+    }
+    (engines.into_values().fold(0.0, f64::max).min(100.0), processes)
+}
+/// Graphics card identifier inside a counter name: "luid_0x00000000_0x0000d3f4_phys_0".
+pub fn gpu_luid(instance: &str) -> Option<u64> {
+    let mut parts = instance.split("luid_").nth(1)?.split('_').map(|x| u64::from_str_radix(x.strip_prefix("0x")?, 16).ok());
+    Some(parts.next()?? << 32 | parts.next()??)
+}
 pub fn clean_name(s: &str) -> String {
     // OS-supplied names are displayed as inert text, never commands/control sequences.
     s.chars().take(48).map(|c| if c.is_control() {'?'} else {c}).collect()
@@ -116,6 +148,16 @@ mod tests {
     #[test] fn sanitizes_escape_and_caps_name() {
         assert_eq!(clean_name("abc\u{1b}"),"abc?");
         assert_eq!(clean_name(&"a".repeat(90)).len(),48);
+    }
+    #[test] fn gpu_takes_the_busiest_engine() {
+        let (total,by)=gpu_usage([("pid_10_luid_0x00000000_0x0000D3F4_phys_0_eng_0_engtype_3D",30.0),
+            ("pid_20_luid_0x00000000_0x0000D3F4_phys_0_eng_0_engtype_3D",25.0),
+            ("pid_20_luid_0x00000000_0x0000D3F4_phys_0_eng_5_engtype_VideoDecode",40.0),
+            ("pid_20_luid_0x00000000_0x0000AAAA_phys_0_eng_0_engtype_3D",f64::NAN),("_Total",99.0)].into_iter());
+        assert_eq!(total,55.0);
+        assert_eq!((by[&10],by[&20],by.len()),(30.0,40.0,2));
+        assert_eq!(gpu_luid("luid_0x00000001_0x0000D3F4_phys_0"),Some(0x1_0000_D3F4));
+        assert_eq!((gpu_luid("other"),gpu_engine("pid_x_luid_0")),(None,None));
     }
     fn sample(created:u64, ticks:u64,total:u64) -> RawSample {
         RawSample{ticks:Some(SystemTicks{idle:0,kernel:total,user:0}),memory:None,

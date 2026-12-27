@@ -1,5 +1,5 @@
 //! Terminal panel: state, animation and drawing. Never touches Windows; it only produces ANSI text.
-use crate::model::Snapshot;
+use crate::model::{GpuSample, Snapshot};
 use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write;
@@ -15,6 +15,7 @@ const ACCENT: Rgb = (110, 190, 255);
 const SELECTED: Rgb = (36, 62, 98);
 const FRESH: Rgb = (110, 240, 160);
 const CPU_RAMP: [Rgb; 3] = [(52, 211, 153), (250, 204, 21), (248, 88, 88)];
+const GPU_RAMP: [Rgb; 3] = [(222, 110, 44), (255, 176, 58), (255, 236, 150)];
 const RAM_RAMP: [Rgb; 3] = [(56, 139, 253), (139, 120, 250), (236, 100, 200)];
 
 /// Graphs run slightly behind, so they always interpolate between two real samples.
@@ -107,23 +108,31 @@ pub enum Lang { En, Es }
 enum Style { Fine, Blocks, Ascii }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Sort { Name, Pid, Cpu, Ram }
+enum Sort { Name, Pid, Cpu, Gpu, Ram }
 
 struct Row {
-    pid: u32, name: String, cpu: Option<f64>, ram: Option<u64>, readable: bool,
-    shown_cpu: f64, shown_ram: f64, born: Option<Instant>,
+    pid: u32, name: String, cpu: Option<f64>, gpu: f64, ram: Option<u64>, readable: bool,
+    shown_cpu: f64, shown_gpu: f64, shown_ram: f64, born: Option<Instant>,
 }
 
 /// Position of each area in the last frame, to translate clicks.
 #[derive(Default, Clone, Copy)]
-struct Layout { list_y: usize, list_h: usize, pid_x: usize, cpu_x: usize, ram_x: usize }
+struct Layout { list_y: usize, list_h: usize, pid_x: usize, cpu_x: usize, gpu_x: usize, ram_x: usize }
+
+/// Graphics card. Without one, its panel and column are not drawn.
+#[derive(PartialEq)]
+enum Gpu { Waiting, Missing, Ready(GpuSample) }
 
 pub struct App {
     rows: Vec<Row>,
     cpu: VecDeque<(Instant, f64)>,
     ram: VecDeque<(Instant, f64)>,
-    target_cpu: f64, target_ram: f64,
-    shown_cpu: f64, shown_ram: f64, cpu_ceiling: f64,
+    gpu: VecDeque<(Instant, f64)>,
+    card: Gpu,
+    /// The graphics card is read less often than the rest, so its graph needs a longer delay to interpolate.
+    gpu_delay: f64,
+    target_cpu: f64, target_gpu: f64, target_ram: f64,
+    shown_cpu: f64, shown_gpu: f64, shown_ram: f64, cpu_ceiling: f64, gpu_ceiling: f64,
     memory: Option<(u64, u64)>,
     sequence: u64, sample_ms: f64, partial: usize, truncated: bool, incomplete: bool,
     last_sample: Option<Instant>,
@@ -144,8 +153,8 @@ pub struct App {
 impl App {
     /// `fine`: the terminal can draw braille.
     pub fn new(ascii: bool, fine: bool, lang: Lang) -> Self {
-        Self { rows: Vec::new(), cpu: VecDeque::new(), ram: VecDeque::new(), target_cpu: 0.0, target_ram: 0.0, shown_cpu: 0.0, shown_ram: 0.0,
-            cpu_ceiling: 20.0, memory: None, sequence: 0, sample_ms: 0.0, partial: 0, truncated: false, incomplete: false,
+        Self { rows: Vec::new(), cpu: VecDeque::new(), ram: VecDeque::new(), gpu: VecDeque::new(), card: Gpu::Waiting, gpu_delay: 0.65,
+            target_cpu: 0.0, target_gpu: 0.0, target_ram: 0.0, shown_cpu: 0.0, shown_gpu: 0.0, shown_ram: 0.0, cpu_ceiling: 20.0, gpu_ceiling: 20.0, memory: None, sequence: 0, sample_ms: 0.0, partial: 0, truncated: false, incomplete: false,
             last_sample: None, sort: Sort::Cpu, descending: true, selected: None, top: 0, shown_top: 0.0,
             last_scroll: None, paused: None, graph_clock: None,
             style: if ascii { Style::Ascii } else if fine { Style::Fine } else { Style::Blocks }, lang, zoom: 1, epoch: None, stopped: false, layout: Layout::default(), last_tick: None }
@@ -154,13 +163,14 @@ impl App {
     pub fn ingest(&mut self, s: Snapshot, now: Instant) {
         if self.paused.is_some() { return; }
         let first = self.last_sample.is_none();
-        let mut old: HashMap<(u32, String), (usize, f64, f64, Option<Instant>)> = std::mem::take(&mut self.rows)
-            .into_iter().enumerate().map(|(i, r)| ((r.pid, r.name), (i, r.shown_cpu, r.shown_ram, r.born))).collect();
+        let mut old: HashMap<(u32, String), (usize, f64, f64, f64, Option<Instant>)> = std::mem::take(&mut self.rows)
+            .into_iter().enumerate().map(|(i, r)| ((r.pid, r.name), (i, r.shown_cpu, r.shown_gpu, r.shown_ram, r.born))).collect();
         self.partial = s.rows.iter().filter(|r| r.ram.is_none() || !r.cpu_readable).count();
         let mut rows: Vec<(usize, Row)> = s.rows.into_iter().filter(|r| r.pid != 0).map(|r| {
-            let (place, shown_cpu, shown_ram, born) = old.remove(&(r.pid, r.name.clone()))
-                .unwrap_or((usize::MAX, 0.0, 0.0, if first { None } else { Some(now) }));
-            (place, Row { pid: r.pid, name: r.name, cpu: r.cpu, ram: r.ram, readable: r.cpu_readable, shown_cpu, shown_ram, born })
+            let (place, shown_cpu, shown_gpu, shown_ram, born) = old.remove(&(r.pid, r.name.clone()))
+                .unwrap_or((usize::MAX, 0.0, 0.0, 0.0, if first { None } else { Some(now) }));
+            let gpu = gpu_of(&self.card, r.pid);
+            (place, Row { pid: r.pid, name: r.name, cpu: r.cpu, gpu, ram: r.ram, readable: r.cpu_readable, shown_cpu, shown_gpu, shown_ram, born })
         }).collect();
         // While the list is scrolling, each process keeps its place.
         let hold = self.last_scroll.is_some_and(|t| now.saturating_duration_since(t) < SCROLL_HOLD);
@@ -181,6 +191,25 @@ impl App {
         if let Some(v) = percent(memory) { push(&mut self.ram, now, v); }
     }
 
+    /// Graphics card reading. None: this computer has no counters for it.
+    pub fn ingest_gpu(&mut self, sample: Option<GpuSample>, now: Instant) {
+        if self.paused.is_some() { return; }
+        let Some(sample) = sample else {
+            self.card = Gpu::Missing;
+            if self.sort == Sort::Gpu { self.set_sort(Sort::Cpu); }
+            return;
+        };
+        if let Some(v) = sample.total {
+            self.target_gpu = v;
+            if let Some((last, _)) = self.gpu.back() {
+                self.gpu_delay = self.gpu_delay.max(now.saturating_duration_since(*last).as_secs_f64() + 0.15).min(6.0);
+            }
+            push(&mut self.gpu, now, v);
+        }
+        self.card = Gpu::Ready(sample);
+        for r in &mut self.rows { r.gpu = gpu_of(&self.card, r.pid); }
+    }
+
     fn tr(&self, en: &'static str, es: &'static str) -> &'static str { if self.lang == Lang::En { en } else { es } }
 
     fn sort_rows(&mut self) {
@@ -196,13 +225,14 @@ impl App {
                 Sort::Name => plain(a.name.to_lowercase().cmp(&b.name.to_lowercase())),
                 Sort::Pid => plain(a.pid.cmp(&b.pid)),
                 Sort::Cpu => by(a.cpu, b.cpu).then_with(|| b.ram.cmp(&a.ram)),
+                Sort::Gpu => plain(a.gpu.total_cmp(&b.gpu)).then_with(|| b.ram.cmp(&a.ram)),
                 Sort::Ram => by(a.ram.map(|v| v as f64), b.ram.map(|v| v as f64)),
             }.then_with(|| a.pid.cmp(&b.pid))
         });
     }
     fn set_sort(&mut self, sort: Sort) {
         if self.sort == sort { self.descending = !self.descending; }
-        else { self.sort = sort; self.descending = matches!(sort, Sort::Cpu | Sort::Ram); }
+        else { self.sort = sort; self.descending = matches!(sort, Sort::Cpu | Sort::Gpu | Sort::Ram); }
         self.last_scroll = None;
         self.top = 0;
         self.sort_rows();
@@ -244,7 +274,8 @@ impl App {
             Input::Char('p' | 'P') => self.set_sort(Sort::Pid),
             Input::Char('n' | 'N') => self.set_sort(Sort::Name),
             Input::Char('a' | 'A') => self.style = if self.style == Style::Ascii { Style::Fine } else { Style::Ascii },
-            Input::Char('g' | 'G') => self.style = if self.style == Style::Fine { Style::Blocks } else { Style::Fine },
+            Input::Char('g' | 'G') => if self.card != Gpu::Missing { self.set_sort(Sort::Gpu) },
+            Input::Char('d' | 'D') => self.style = if self.style == Style::Fine { Style::Blocks } else { Style::Fine },
             Input::Char('l' | 'L') => self.lang = if self.lang == Lang::En { Lang::Es } else { Lang::En },
             Input::Char('+') => self.zoom = self.zoom.saturating_sub(1),
             Input::Char('-') => self.zoom = (self.zoom + 1).min(ZOOM.len() - 1),
@@ -252,7 +283,7 @@ impl App {
                 Some(since) => {
                     // History moves forward by the length of the pause: no gap, no jump.
                     let gap = now.saturating_duration_since(since);
-                    for (t, _) in self.cpu.iter_mut().chain(self.ram.iter_mut()) { *t += gap; }
+                    for (t, _) in self.cpu.iter_mut().chain(self.gpu.iter_mut()).chain(self.ram.iter_mut()) { *t += gap; }
                 }
                 None => self.paused = Some(now),
             },
@@ -261,7 +292,7 @@ impl App {
                 let l = self.layout;
                 if l.list_h == 0 { return true; }
                 if y + 1 == l.list_y {
-                    self.set_sort(if x < l.pid_x { Sort::Name } else if x < l.cpu_x { Sort::Pid } else if x < l.ram_x { Sort::Cpu } else { Sort::Ram });
+                    self.set_sort(if x < l.pid_x { Sort::Name } else if x < l.cpu_x { Sort::Pid } else if x < l.gpu_x { Sort::Cpu } else if x < l.ram_x { Sort::Gpu } else { Sort::Ram });
                 } else if (l.list_y..l.list_y + l.list_h).contains(&y) {
                     self.select(self.shown_top.round() as usize + y - l.list_y);
                 }
@@ -278,9 +309,11 @@ impl App {
             *shown += (target - *shown) * (1.0 - (-dt * speed).exp());
         };
         ease(&mut self.shown_cpu, self.target_cpu, 6.0);
+        ease(&mut self.shown_gpu, self.target_gpu, 6.0);
         ease(&mut self.shown_ram, self.target_ram, 6.0);
         for r in &mut self.rows {
             ease(&mut r.shown_cpu, r.cpu.unwrap_or(0.0), 6.0);
+            ease(&mut r.shown_gpu, r.gpu, 6.0);
             ease(&mut r.shown_ram, r.ram.unwrap_or(0) as f64, 6.0);
         }
         self.top = self.top.min(self.rows.len().saturating_sub(self.layout.list_h));
@@ -299,29 +332,47 @@ impl App {
         }
         self.draw_title(c, now);
         let panel_h = if h >= 18 { (h * 2 / 5).clamp(6, 20) } else { 3 };
-        let left = (w - 3) / 2;
+        let has_gpu = self.card != Gpu::Missing;
+        let panels = if has_gpu { 3 } else { 2 };
+        let width = (w - 1 - panels) / panels;
         // Graphs advance at half the pace of the bars: less traffic, no visible difference.
         if self.graph_clock.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(60)) { self.graph_clock = Some(now); }
         let clock = self.paused.unwrap_or(self.graph_clock.unwrap_or(now));
         let epoch = *self.epoch.get_or_insert(now);
         let dot = ZOOM[self.zoom];
-        let plot = Plot { style: self.style, clock, epoch, dot };
-        let peak = visible_peak(&self.cpu, clock, left as f64 * 2.0 * dot);
-        let target = (peak * 1.25).clamp(10.0, 100.0);
-        self.cpu_ceiling += (target - self.cpu_ceiling) * 0.08;
-        let cpu = Panel { x: 1, y: 1, w: left, h: panel_h, title: "CPU", value: format!("{:.1}%", self.shown_cpu),
-            note: format!("0-{:.0}% | {:.0} s", self.cpu_ceiling, (left - 4) as f64 * 2.0 * dot), level: self.shown_cpu, ceiling: self.cpu_ceiling, colors: &CPU_RAMP };
-        let note = self.memory.map_or(self.tr("N/A", "N/D").into(), |(used, total)| format!("{:.1} {} {:.1} GiB", used as f64 / 1073741824.0, self.tr("of", "de"), total as f64 / 1073741824.0));
-        let ram = Panel { x: left + 2, y: 1, w: w - left - 3, h: panel_h, title: "RAM", value: format!("{:.1}%", self.shown_ram),
-            note, level: self.shown_ram, ceiling: 100.0, colors: &RAM_RAMP };
-        cpu.draw(c, &self.cpu, plot);
-        ram.draw(c, &self.ram, plot);
+        let plot = |delay: f64| Plot { style: self.style, clock, epoch, dot, delay };
+        let seconds = width as f64 * 2.0 * dot;
+        // The scale follows the highest visible peak.
+        let ceiling = |shown: &mut f64, history: &VecDeque<(Instant, f64)>, delay: f64| {
+            let target = (visible_peak(history, clock, delay + seconds) * 1.25).clamp(10.0, 100.0);
+            *shown += (target - *shown) * 0.08;
+        };
+        ceiling(&mut self.cpu_ceiling, &self.cpu, GRAPH_DELAY);
+        ceiling(&mut self.gpu_ceiling, &self.gpu, self.gpu_delay);
+        let gib = |(used, total): (u64, u64)| format!("{:.1} {} {:.1} GiB", used as f64 / 1073741824.0, self.tr("of", "de"), total as f64 / 1073741824.0);
+        // The last panel takes the columns left over.
+        let place = |i: usize| { let x = 1 + i * (width + 1); (x, if i + 1 == panels { w - 1 - x } else { width }) };
+        let (x, pw) = place(0);
+        Panel { x, y: 1, w: pw, h: panel_h, title: "CPU", value: format!("{:.1}%", self.shown_cpu),
+            note: format!("0-{:.0}% | {:.0} s", self.cpu_ceiling, (pw - 4) as f64 * 2.0 * dot), level: self.shown_cpu, ceiling: self.cpu_ceiling, colors: &CPU_RAMP }
+            .draw(c, &self.cpu, plot(GRAPH_DELAY));
+        if has_gpu {
+            let (x, pw) = place(1);
+            let memory = if let Gpu::Ready(s) = &self.card { s.memory } else { None };
+            Panel { x, y: 1, w: pw, h: panel_h, title: "GPU", value: if self.gpu.is_empty() { "...".into() } else { format!("{:.1}%", self.shown_gpu) },
+                note: memory.map_or(String::new(), gib), level: self.shown_gpu, ceiling: self.gpu_ceiling, colors: &GPU_RAMP }
+                .draw(c, &self.gpu, plot(self.gpu_delay));
+        }
+        let (x, pw) = place(panels - 1);
+        Panel { x, y: 1, w: pw, h: panel_h, title: "RAM", value: format!("{:.1}%", self.shown_ram),
+            note: self.memory.map_or(self.tr("N/A", "N/D").into(), gib), level: self.shown_ram, ceiling: 100.0, colors: &RAM_RAMP }
+            .draw(c, &self.ram, plot(GRAPH_DELAY));
         self.draw_table(c, now, panel_h + 1);
-        let keys = [(if self.style == Style::Ascii { self.tr("Arrows", "Flechas") } else { "↑↓" }, self.tr("move", "mover")), ("C", "CPU"), ("M", "RAM"),
-            ("P", "PID"), ("N", self.tr("name", "nombre")), ("Q", self.tr("quit", "salir")), ("G", self.tr("detail", "detalle")),
+        let keys = [(if self.style == Style::Ascii { self.tr("Arrows", "Flechas") } else { "↑↓" }, self.tr("move", "mover")), ("C", "CPU"), ("G", if has_gpu { "GPU" } else { "" }), ("M", "RAM"),
+            ("P", "PID"), ("N", self.tr("name", "nombre")), ("Q", self.tr("quit", "salir")), ("D", self.tr("detail", "detalle")),
             ("+/-", self.tr("time", "tiempo")), (self.tr("Space", "Espacio"), self.tr("pause", "pausa")), ("A", "ASCII"), ("L", self.tr("español", "English"))];
         let mut x = 1;
-        for (key, what) in keys {
+        for (key, what) in keys.into_iter().filter(|k| !k.1.is_empty()) {
             let need = key.chars().count() + what.chars().count() + 3;
             if x + need > w { break; }
             c.text(x, h - 1, w, key, ACCENT);
@@ -353,23 +404,27 @@ impl App {
         let ascii = self.style == Style::Ascii;
         let list_h = c.height - y - 2;
         // Bars take what is left after the name and numbers.
-        let bar = (w.saturating_sub(58) / 3).min(26);
+        let has_gpu = self.card != Gpu::Missing;
+        let bar = if has_gpu { (w.saturating_sub(62) / 4).min(22) } else { (w.saturating_sub(58) / 3).min(26) };
         let ram_x = w - 2 - (bar + 11);
-        let cpu_x = ram_x - (bar + 9);
+        let gpu_x = if has_gpu { ram_x - (bar + 9) } else { ram_x };
+        let cpu_x = gpu_x - (bar + 9);
         let pid_x = cpu_x - 8;
-        self.layout = Layout { list_y: y + 1, list_h, pid_x, cpu_x, ram_x };
+        self.layout = Layout { list_y: y + 1, list_h, pid_x, cpu_x, gpu_x, ram_x };
         c.fill(1, y, w - 2, 1, PANEL);
         let arrow = match (ascii, self.descending) { (true, true) => "v", (true, false) => "^", (false, true) => "▼", (false, false) => "▲" };
         let title = |sort: Sort, name: &str| if self.sort == sort { (format!("{name} {arrow}"), ACCENT) } else { (name.to_string(), MUTED) };
         let count = format!("{} ({}{})", self.tr("PROCESS", "PROCESO"), self.rows.len(), if self.truncated { "+" } else { "" });
         let (s, color) = title(Sort::Name, &count);
         c.text(2, y, pid_x - 3, &s, color);
-        for (sort, name, right) in [(Sort::Pid, "PID", cpu_x - 1), (Sort::Cpu, "CPU", ram_x - 1), (Sort::Ram, "RAM MiB", w - 2)] {
+        for (sort, name, right) in [(Sort::Pid, "PID", cpu_x - 1), (Sort::Cpu, "CPU", gpu_x - 1), (Sort::Gpu, "GPU", ram_x - 1), (Sort::Ram, "RAM MiB", w - 2)] {
+            if sort == Sort::Gpu && !has_gpu { continue; }
             let (s, color) = title(sort, name);
             c.text_right(right, y, 12, &s, color);
         }
         let max_ram = self.rows.iter().map(|r| r.shown_ram).fold(1.0, f64::max);
         let max_cpu = self.rows.iter().map(|r| r.shown_cpu).fold(5.0, f64::max);
+        let max_gpu = self.rows.iter().map(|r| r.shown_gpu).fold(5.0, f64::max);
         let selected = self.selected_index();
         let missing = self.tr("N/A", "N/D");
         let first = self.shown_top.round() as usize;
@@ -385,9 +440,15 @@ impl App {
                 Some(_) => {
                     draw_bar(c, cpu_x, y, bar, r.shown_cpu / max_cpu, |_| heat, bg, ascii);
                     let color = if r.shown_cpu < 0.05 { MUTED } else { mix(TEXT, heat, 0.6) };
-                    c.text_right(ram_x - 1, y, 7, &format!("{:.1}%", r.shown_cpu), color);
+                    c.text_right(gpu_x - 1, y, 7, &format!("{:.1}%", r.shown_cpu), color);
                 }
-                None => c.text_right(ram_x - 1, y, 7, if r.readable { "..." } else { missing }, MUTED),
+                None => c.text_right(gpu_x - 1, y, 7, if r.readable { "..." } else { missing }, MUTED),
+            }
+            if has_gpu {
+                let heat = ramp(&GPU_RAMP, r.shown_gpu / 50.0);
+                draw_bar(c, gpu_x, y, bar, r.shown_gpu / max_gpu, |_| heat, bg, ascii);
+                let color = if r.shown_gpu < 0.05 { MUTED } else { mix(TEXT, heat, 0.6) };
+                c.text_right(ram_x - 1, y, 7, &if self.gpu.is_empty() { "...".into() } else { format!("{:.1}%", r.shown_gpu) }, color);
             }
             match r.ram {
                 Some(_) => {
@@ -426,23 +487,24 @@ fn value_at(q: &VecDeque<(Instant, f64)>, t: Instant) -> Option<f64> {
     let k = (t - t0).as_secs_f64() / (t1 - t0).as_secs_f64().max(1e-6);
     Some(v0 + (v1 - v0) * k * k * (3.0 - 2.0 * k))
 }
+fn gpu_of(card: &Gpu, pid: u32) -> f64 { if let Gpu::Ready(s) = card { s.processes.get(&pid).copied().unwrap_or(0.0) } else { 0.0 } }
 fn percent(memory: Option<(u64, u64)>) -> Option<f64> {
     memory.map(|(used, total)| 100.0 * used as f64 / total.max(1) as f64)
 }
 fn visible_peak(q: &VecDeque<(Instant, f64)>, now: Instant, seconds: f64) -> f64 {
-    let from = now.checked_sub(Duration::from_secs_f64(GRAPH_DELAY + seconds));
+    let from = now.checked_sub(Duration::from_secs_f64(seconds));
     q.iter().rev().take_while(|s| from.is_none_or(|f| s.0 >= f)).map(|s| s.1).fold(0.0, f64::max)
 }
 
 #[derive(Clone, Copy)]
-struct Plot { style: Style, clock: Instant, epoch: Instant, dot: f64 }
+struct Plot { style: Style, clock: Instant, epoch: Instant, dot: f64, delay: f64 }
 impl Plot {
     /// Instant for a column of dots, counting from the right.
     fn time(&self, dots_back: usize) -> Option<Instant> {
         let mut t = self.clock.saturating_duration_since(self.epoch).as_secs_f64();
         // Moves by whole dots: the shape does not shimmer and the console repaints less.
         t = (t / self.dot).floor() * self.dot;
-        let t = t - GRAPH_DELAY - dots_back as f64 * self.dot;
+        let t = t - self.delay - dots_back as f64 * self.dot;
         if t >= 0.0 { Some(self.epoch + Duration::from_secs_f64(t)) } else { None }
     }
 }
@@ -475,7 +537,9 @@ impl Panel<'_> {
         c.text(x + 2, y, w, &format!(" {} ", self.title), MUTED);
         let color = ramp(self.colors, self.level / 100.0);
         c.text(x + 7, y, w, &format!("{} ", self.value), mix(TEXT, color, 0.7));
-        c.text_right(x + w - 2, y, w.saturating_sub(17), &format!(" {} ", self.note), MUTED);
+        // The note is left out when it does not fit whole.
+        let (used, need) = (7 + self.value.chars().count() + 1, self.note.chars().count() + 2);
+        if need > 2 && used + need + 2 <= w { c.text_right(x + w - 2, y, need, &format!(" {} ", self.note), MUTED); }
         draw_bar(c, x + 2, y + h - 2, w - 4, self.level / 100.0, |t| ramp(self.colors, t), PANEL, ascii);
         let rows = h - 3;
         if plot.style == Style::Fine { self.draw_fine(c, history, plot, rows); return; }
@@ -555,6 +619,27 @@ mod tests {
         a.handle(Input::Char('c'), t); assert_eq!(pids(&a), [1, 3, 2]);
         a.handle(Input::Char('m'), t); assert_eq!(pids(&a), [2, 1, 3]);
     }
+    fn gpu(total: f64, processes: &[(u32, f64)]) -> Option<GpuSample> {
+        Some(GpuSample { total: Some(total), memory: Some((1 << 30, 8 << 30)), processes: processes.iter().copied().collect() })
+    }
+    fn screen(c: &Canvas) -> String { c.cells.chunks(c.width).map(|r| r.iter().map(|x| x.ch).chain(['\n']).collect::<String>()).collect() }
+    #[test] fn gpu_sorts_and_disappears_without_a_card() {
+        let t = Instant::now(); let mut a = App::new(false, true, Lang::En); let mut c = Canvas::new(120, 30);
+        a.ingest(snapshot(1, 5.0, &[(1, Some(9.0), 1), (2, Some(5.0), 1), (3, Some(1.0), 1)]), t);
+        a.ingest_gpu(gpu(70.0, &[(2, 60.0), (3, 10.0)]), t);
+        a.handle(Input::Char('g'), t); assert_eq!(pids(&a), [2, 3, 1]);
+        // New rows keep the last known use until the next reading.
+        a.ingest(snapshot(2, 5.0, &[(1, Some(9.0), 1), (2, Some(5.0), 1), (3, Some(1.0), 1)]), after(t, 1000));
+        assert_eq!(pids(&a), [2, 3, 1]);
+        for ms in 0..30 { a.draw(&mut c, after(t, 1000 + ms * 100)); }
+        let text = screen(&c);
+        assert!(text.contains("GPU 70.0%") && text.contains("1.0 of 8.0 GiB") && text.contains("GPU ▼"), "{text}");
+        a.ingest_gpu(None, after(t, 5000));
+        assert_eq!(pids(&a), [1, 2, 3]);
+        a.draw(&mut c, after(t, 5000));
+        assert!(!screen(&c).contains("GPU"));
+        a.handle(Input::Char('g'), after(t, 5000)); assert_eq!(pids(&a), [1, 2, 3]);
+    }
     #[test] fn holds_place_while_scrolling_and_follows_selection() {
         let t = Instant::now(); let mut a = App::new(false, true, Lang::En); let mut c = Canvas::new(100, 30);
         a.ingest(snapshot(1, 5.0, &[(1, Some(9.0), 1), (2, Some(5.0), 1)]), t);
@@ -572,8 +657,9 @@ mod tests {
         let rows: Vec<_> = (1..400).map(|i| (i, Some(f64::from(i) / 40.0), u64::from(i))).collect();
         a.ingest(snapshot(1, 50.0, &rows), t);
         for i in 0..240 { a.sample(Some(f64::from(i % 100)), Some((u64::from(i as u8), 255)), after(t, i as u64 * 250)); }
-        for style in [Style::Fine, Style::Blocks, Style::Ascii] {
+        for (style, card) in [Style::Fine, Style::Blocks, Style::Ascii].into_iter().flat_map(|s| [(s, None), (s, gpu(40.0, &[(5, 40.0)]))]) {
             a.style = style;
+            a.ingest_gpu(card, after(t, 60_000));
             for (w, h) in [(1, 1), (56, 12), (57, 17), (80, 25), (120, 30), (400, 120)] {
                 let mut c = Canvas::new(w, h);
                 for ms in [0, 500, 3000] { a.draw(&mut c, after(t, ms)); c.flush(&mut out); }
@@ -604,7 +690,7 @@ mod tests {
         for (v, edge, full) in [(50.0, ' ', 3), (54.2, '\u{28c0}', 3)] {
             for s in &mut q { s.1 = v; }
             c.clear();
-            p.draw(&mut c, &q, Plot { style: Style::Fine, clock: after(t, 15_000), epoch: t, dot: 0.125 });
+            p.draw(&mut c, &q, Plot { style: Style::Fine, clock: after(t, 15_000), epoch: t, dot: 0.125, delay: GRAPH_DELAY });
             let column: Vec<char> = (1..7).map(|y| c.cells[y * 20 + 10].ch).collect();
             assert_eq!(column.iter().filter(|ch| **ch == '\u{28ff}').count(), full);
             assert_eq!(column[2], edge);

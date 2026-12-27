@@ -15,7 +15,7 @@ use tui::{App, Canvas, Input};
 const WARM_UP: f64 = 30.0;
 const BURST: f64 = 11.0;
 
-pub struct Demo { app: App, canvas: Canvas, text: String, origin: Instant, time: f64, next_graph: f64, next_rows: f64, sequence: u64, burst_at: f64 }
+pub struct Demo { app: App, canvas: Canvas, text: String, origin: Instant, time: f64, next_graph: f64, next_rows: f64, next_gpu: f64, sequence: u64, burst_at: f64 }
 impl Demo {
     fn burst(&self, t: f64) -> f64 {
         let t = t - self.burst_at;
@@ -36,6 +36,10 @@ impl Demo {
             self.app.ingest(simulation::snapshot(t, burst, self.sequence), now);
             self.next_rows = t + 1.0;
         }
+        if t >= self.next_gpu {
+            self.app.ingest_gpu(Some(simulation::gpu(t, burst)), now);
+            self.next_gpu = t + 0.5;
+        }
         self.app.draw(&mut self.canvas, now);
     }
 }
@@ -47,7 +51,7 @@ pub extern "C" fn demo_new(columns: usize, rows: usize, style: u32, spanish: u32
     // SAFETY: here Instant is a duration from a fixed origin, and all zeros is the zero duration.
     let zero: Instant = unsafe { std::mem::zeroed() };
     let mut demo = Demo { app: App::new(style == 2, style == 0, if spanish == 0 { tui::Lang::En } else { tui::Lang::Es }), canvas: Canvas::new(columns, rows), text: String::new(),
-        origin: zero + Duration::from_secs(3600), time: 0.0, next_graph: 0.0, next_rows: 0.0, sequence: 0, burst_at: WARM_UP + 2.0 };
+        origin: zero + Duration::from_secs(3600), time: 0.0, next_graph: 0.0, next_rows: 0.0, next_gpu: 0.0, sequence: 0, burst_at: WARM_UP + 2.0 };
     // Starts with a full graph.
     for i in 0..(WARM_UP * 15.0) as u32 { demo.advance(f64::from(i) / 15.0); }
     Box::into_raw(Box::new(demo))

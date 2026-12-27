@@ -6,14 +6,14 @@
 
 **[Try it in your browser](https://rust-terminal-task-monitor.netlify.app)** · [Español](README.es.md) · [Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md)
 
-![The monitor running: CPU and RAM graphs, process list, selection, sorting and drawing modes](docs/demo.gif)
+![The monitor running: CPU, GPU and RAM graphs, process list, selection, sorting and drawing modes](docs/demo.gif)
 
 <sub>The real interface with made-up processes. Replay it with <code>cargo run --example demo</code>.</sub>
 
 </div>
 
 - **Made to be looked at.** Graphs move, bars grow and shrink, and color tells you what is busy before you read a number.
-- **Detailed.** 2x4 dots per character, with CPU and RAM sampled four times a second.
+- **Detailed.** 2x4 dots per character. CPU and RAM are sampled four times a second, and the GPU twice.
 - **Careful.** Read-only: it never ends processes, asks for administrator rights, uses the network or writes to disk.
 - **No third-party dependencies.** Just Rust and the Windows API.
 
@@ -33,8 +33,8 @@ cargo build --release
 | Key | Action |
 |---|---|
 | Arrows, `PgUp` `PgDn` `Home` `End`, wheel | Move through the list |
-| `C` `M` `P` `N`, or click a header | Sort by CPU, RAM, PID or name. Repeat to reverse |
-| `G` | Switch between fine dots and blocks |
+| `C` `G` `M` `P` `N`, or click a header | Sort by CPU, GPU, RAM, PID or name. Repeat to reverse |
+| `D` | Switch between fine dots and blocks |
 | `+` `-` | Show less or more time in the graphs |
 | `Space` | Pause |
 | `A` | ASCII only |
@@ -53,12 +53,14 @@ cargo build --release
 Each process bar is relative to the largest one in the list, not to 100%. New processes appear in green and fade. Rows stay in place while you scroll.
 
 ## Compared with Windows Task Manager
+Measured with version 0.1.0, which did not read the GPU.
+
 | | CPU, share of one core | Memory |
 |---|---|---|
 | Windows Task Manager | 8.6 to 9.5% | 230 MB |
 | This monitor, **including the console that draws it** | 5.0 to 5.6% | 24 MB |
 
-Both ran at the same time on one PC with 14 logical processors, on December 27, 2026: two 40-second tests for CPU, and separate tests for memory (working set). The panel ran in the classic Windows console at 15 frames per second, its normal pace; it goes up to 30 while you use it. GPU and desktop compositing were not measured, and Task Manager does much more than this program. Results change a lot with the state of the PC, so measure yours with `tools\measure-cost.cmd`.
+Both ran at the same time on one PC with 14 logical processors, on December 27, 2026: two 40-second tests for CPU, and separate tests for memory (working set). The panel ran in the classic Windows console at 15 frames per second, its normal pace; it goes up to 30 while you use it. The work of the GPU and desktop compositing were not measured, and Task Manager does much more than this program. Results change a lot with the state of the PC, so measure yours with `tools\measure-cost.cmd`.
 
 All the results, including the ones where Task Manager wins: [docs/benchmarks.md](docs/benchmarks.md).
 
@@ -66,8 +68,9 @@ All the results, including the ones where Task Manager wins: [docs/benchmarks.md
 - Up to 2048 processes. Not validated with more than 64 logical processors.
 - RAM is the working set, which includes shared memory.
 - The process list uses `NtQuerySystemInformation`, which Microsoft may change. There is a fallback.
-- In the classic console, fine dots depend on the font. If you see boxes, press `G`.
-- The repository also has `taskmon-gui.exe`, a native Win32 window. Development focuses on the terminal.
+- In the classic console, fine dots depend on the font. If you see boxes, press `D`.
+- GPU use is that of the busiest engine (3D, video, copy...), as in Task Manager. With several graphics cards, the busiest one counts, and the memory shown is that of the card with the most. Integrated graphics have no memory of their own, so what they share with the PC is shown. Without GPU counters, the panel leaves it out.
+- The repository also has `taskmon-gui.exe`, a native Win32 window without GPU. Development focuses on the terminal.
 
 ## License
 Copyright © 2026 Exequiel Gualtieri. [AGPL-3.0-only](LICENSE), with the additional terms in [NOTICE](NOTICE): keep the credit, mark modified versions as modified and give them another name.

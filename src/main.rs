@@ -1,3 +1,4 @@
+#[cfg(windows)] mod gpu;
 mod model;
 #[cfg(windows)] mod console;
 #[cfg(any(windows, test))] mod tui;
@@ -10,7 +11,7 @@ fn main(){eprintln!("This monitor only runs on Windows. To see the interface wit
 
 #[cfg(windows)]
 fn run()->Result<(),String>{
-    use model::{Sampler,Snapshot};
+    use model::{GpuSample,Sampler,Snapshot};
     use std::{sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},thread,time::{Duration,Instant},io::{self,Write}};
     let mut args=std::env::args().skip(1);
     let mut limit=None;
@@ -49,9 +50,25 @@ fn run()->Result<(),String>{
         }
     }).map_err(|e|format!("Could not start the sampler: {e}"))?;
 
+    // Separate thread: the first graphics card reading can take long and must not delay the rest.
+    // It is not joined on exit for the same reason. The outer None means there is nothing new.
+    const GPU_PERIOD:Duration=Duration::from_millis(500);
+    let card=Arc::new(Mutex::new(None::<Option<GpuSample>>));
+    let (writer,halt)=(Arc::clone(&card),Arc::clone(&stop));
+    let _=thread::Builder::new().name("gpu-sampler".into()).spawn(move||{
+        let mut source=gpu::Gpu::open();
+        while !halt.load(Ordering::Acquire){
+            let t=Instant::now();
+            let sample=source.as_mut().and_then(gpu::Gpu::read);
+            if let Ok(mut slot)=writer.lock(){*slot=Some(sample);}
+            if source.is_none(){return}
+            thread::sleep(GPU_PERIOD.saturating_sub(t.elapsed()).max(Duration::from_millis(100)));
+        }
+    });
+
     if limit.is_none()&&!plain{
         if let Some(mut screen)=console::Console::open(){
-            let result=panel(&mut screen,&latest,&worker,ascii,lang,smooth);
+            let result=panel(&mut screen,&latest,&card,&worker,ascii,lang,smooth);
             stop.store(true,Ordering::Release);worker.thread().unpark();
             drop(screen);
             let _=worker.join();
@@ -60,10 +77,12 @@ fn run()->Result<(),String>{
     }
     let mut output=io::BufWriter::new(io::stdout().lock());
     let mut shown=0u64;
+    let mut graphics=None;
     loop{
         let item=latest.try_lock().ok().and_then(|mut slot|slot.take());
+        if let Some(s)=card.lock().ok().and_then(|mut slot|slot.take()){graphics=s;}
         if let Some(s)=item{
-            if let Err(e)=render(&s,&mut output){stop.store(true,Ordering::Release);worker.thread().unpark();let _=worker.join();return Err(format!("Output not available: {e}"))}
+            if let Err(e)=render(&s,graphics.as_ref(),&mut output){stop.store(true,Ordering::Release);worker.thread().unpark();let _=worker.join();return Err(format!("Output not available: {e}"))}
             if let Err(e)=output.flush(){stop.store(true,Ordering::Release);worker.thread().unpark();let _=worker.join();return Err(format!("Output not available: {e}"))}
             shown+=1;
             if limit.is_some_and(|x|shown>=x){break}
@@ -79,7 +98,7 @@ fn run()->Result<(),String>{
 /// Panel loop. The main cost is each repaint of the console, not its size:
 /// 15 frames per second at rest and 30 while in use. Only what changes is written.
 #[cfg(windows)]
-fn panel(screen:&mut console::Console,latest:&std::sync::Mutex<Option<model::Snapshot>>,worker:&std::thread::JoinHandle<()>,ascii:bool,lang:tui::Lang,smooth:bool)->Result<(),String>{
+fn panel(screen:&mut console::Console,latest:&std::sync::Mutex<Option<model::Snapshot>>,card:&std::sync::Mutex<Option<Option<model::GpuSample>>>,worker:&std::thread::JoinHandle<()>,ascii:bool,lang:tui::Lang,smooth:bool)->Result<(),String>{
     use std::time::{Duration,Instant};
     const FAST:Duration=Duration::from_millis(33);
     const CALM:Duration=Duration::from_millis(66);
@@ -94,6 +113,7 @@ fn panel(screen:&mut console::Console,latest:&std::sync::Mutex<Option<model::Sna
     loop{
         let now=Instant::now();
         if let Some(s)=latest.lock().ok().and_then(|mut slot|slot.take()){app.ingest(s,now);}
+        if let Some(s)=card.lock().ok().and_then(|mut slot|slot.take()){app.ingest_gpu(s,now);}
         if now>=next_graph{
             let (current,memory)=windows::system();
             let cpu=ticks.zip(current).and_then(|(a,b)|model::system_delta(a,b)).map(|d|d.1);
@@ -118,20 +138,20 @@ fn panel(screen:&mut console::Console,latest:&std::sync::Mutex<Option<model::Sna
 }
 
 #[cfg(windows)]
-fn render(s:&model::Snapshot,out:&mut impl std::io::Write)->std::io::Result<()>{
+fn render(s:&model::Snapshot,gpu:Option<&model::GpuSample>,out:&mut impl std::io::Write)->std::io::Result<()>{
     let percent=|v:Option<f64>| v.map(|x|format!("{x:.1}%")).unwrap_or_else(||"N/A".into());
     let mem=s.memory.map(|(used,total)|format!("{:.1}/{:.1} GiB",used as f64/1073741824.0,total as f64/1073741824.0)).unwrap_or_else(||"N/A".into());
     let missing=s.rows.iter().filter(|x|x.ram.is_none()||!x.cpu_readable).count();
     writeln!(out,"\n=== Rust Terminal Task Monitor | LOCAL | READ-ONLY ===")?;
-    writeln!(out,"Sample {}  CPU: {} | RAM: {} | Capture: {:.1} ms",s.sequence,percent(s.cpu),mem,s.sample_ms)?;
+    writeln!(out,"Sample {}  CPU: {} | GPU: {} | RAM: {} | Capture: {:.1} ms",s.sequence,percent(s.cpu),percent(gpu.and_then(|g|g.total)),mem,s.sample_ms)?;
     writeln!(out,"Processes: {}{} | Unavailable metrics: {}{}",
         s.rows.len(),if s.truncated{" (limit reached)"}else{""},missing,
         if s.enumeration_ok{""}else{" | Incomplete enumeration"})?;
-    writeln!(out,"{:>8}  {:>8}  {:>12}   PROCESS","PID","CPU","RAM MiB")?;
+    writeln!(out,"{:>8}  {:>8}  {:>8}  {:>12}   PROCESS","PID","CPU","GPU","RAM MiB")?;
     for p in s.rows.iter().take(18){
         let ram=p.ram.map(|x|format!("{:.1}",x as f64/1048576.0)).unwrap_or_else(||"N/A".into());
         let cpu=if p.cpu_readable&&p.cpu.is_none(){ "wait".to_owned() }else{percent(p.cpu)};
-        writeln!(out,"{:>8}  {:>8}  {:>12}   {}",p.pid,cpu,ram,p.name)?;
+        writeln!(out,"{:>8}  {:>8}  {:>8}  {:>12}   {}",p.pid,cpu,percent(gpu.filter(|g|g.total.is_some()).map(|g|g.processes.get(&p.pid).copied().unwrap_or(0.0))),ram,p.name)?;
     }
     writeln!(out,"Top 18 rows by RAM. No process is closed or changed. Ctrl+C to quit.")
 }

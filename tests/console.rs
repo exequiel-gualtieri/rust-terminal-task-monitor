@@ -1,0 +1,181 @@
+//! Drives the real program in a real, hidden Windows console: keys, mouse, resizing and Ctrl+C.
+//! It is a single test because a process can only be attached to one console at a time.
+#![cfg(windows)]
+use std::ffi::c_void;
+use std::time::{Duration, Instant};
+type Handle = *mut c_void;
+
+#[repr(C)] #[derive(Clone, Copy, Default)] struct Coord { x: i16, y: i16 }
+#[repr(C)] #[derive(Clone, Copy, Default)] struct Rect { left: i16, top: i16, right: i16, bottom: i16 }
+#[repr(C)] #[derive(Clone, Copy, Default)] struct Info { size: Coord, cursor: Coord, attributes: u16, window: Rect, max: Coord }
+#[repr(C)] #[derive(Clone, Copy)] struct Key { down: i32, repeat: u16, vk: u16, scan: u16, ch: u16, control: u32 }
+#[repr(C)] #[derive(Clone, Copy)] struct Mouse { at: Coord, buttons: u32, control: u32, flags: u32 }
+#[repr(C)] union Event { key: Key, mouse: Mouse }
+#[repr(C)] struct Record { kind: u16, event: Event }
+#[repr(C)] struct Startup { size: u32, reserved: *mut u16, desktop: *mut u16, title: *mut u16, x: u32, y: u32, w: u32, h: u32,
+    columns: u32, rows: u32, fill: u32, flags: u32, show: u16, extra: u16, extra_data: *mut u8, input: Handle, output: Handle, error: Handle }
+#[repr(C)] struct Process { process: Handle, thread: Handle, pid: u32, tid: u32 }
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateProcessW(app: *const u16, line: *mut u16, pa: *const c_void, ta: *const c_void, inherit: i32, flags: u32,
+        env: *const c_void, dir: *const u16, startup: *const Startup, out: *mut Process) -> i32;
+    fn WaitForSingleObject(h: Handle, ms: u32) -> u32;
+    fn GetExitCodeProcess(h: Handle, code: *mut u32) -> i32;
+    fn TerminateProcess(h: Handle, code: u32) -> i32;
+    fn CloseHandle(h: Handle) -> i32;
+    fn FreeConsole() -> i32;
+    fn AttachConsole(pid: u32) -> i32;
+    fn CreateFileW(name: *const u16, access: u32, share: u32, sa: *const c_void, how: u32, flags: u32, template: Handle) -> Handle;
+    fn GetConsoleMode(h: Handle, mode: *mut u32) -> i32;
+    fn GetConsoleScreenBufferInfo(h: Handle, info: *mut Info) -> i32;
+    fn SetConsoleWindowInfo(h: Handle, absolute: i32, rect: *const Rect) -> i32;
+    fn SetConsoleScreenBufferSize(h: Handle, size: Coord) -> i32;
+    fn ReadConsoleOutputCharacterW(h: Handle, text: *mut u16, len: u32, at: Coord, read: *mut u32) -> i32;
+    fn WriteConsoleInputW(h: Handle, records: *const Record, len: u32, written: *mut u32) -> i32;
+    fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
+    fn GetStdHandle(which: u32) -> Handle;
+    fn SetStdHandle(which: u32, h: Handle) -> i32;
+    fn SetConsoleCtrlHandler(handler: *const c_void, add: i32) -> i32;
+}
+fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+
+struct Session { process: Process, input: Handle, output: Handle }
+impl Session {
+    fn start() -> Self {
+        let exe = std::env::var("TASKMON_EXE").unwrap_or_else(|_| env!("CARGO_BIN_EXE_taskmon").into());
+        let mut line = wide(&format!("\"{exe}\" --lang en"));
+        // SAFETY: plain structures valid when zeroed; every buffer outlives its call.
+        unsafe {
+            let mut startup: Startup = std::mem::zeroed();
+            startup.size = std::mem::size_of::<Startup>() as u32;
+            startup.flags = 1; // use `show`, which is zero: a hidden window
+            let mut process: Process = std::mem::zeroed();
+            // The program must get the handles of its new console, not ours, which may be redirected.
+            // They are put back afterwards so the test output is not lost.
+            let ours = [-10i32, -11, -12].map(|which| (which as u32, GetStdHandle(which as u32)));
+            for (which, _) in ours { SetStdHandle(which, std::ptr::null_mut()); }
+            const CREATE_NEW_CONSOLE: u32 = 0x10;
+            assert_ne!(CreateProcessW(std::ptr::null(), line.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 0, CREATE_NEW_CONSOLE,
+                std::ptr::null(), std::ptr::null(), &startup, &mut process), 0, "could not start {exe}");
+            FreeConsole();
+            let limit = Instant::now() + Duration::from_secs(15);
+            while AttachConsole(process.pid) == 0 {
+                assert!(Instant::now() < limit, "could not attach to the console");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            for (which, handle) in ours { SetStdHandle(which, handle); }
+            let open = |name: &str| CreateFileW(wide(name).as_ptr(), 0xC000_0000, 3, std::ptr::null(), 3, 0, std::ptr::null_mut());
+            println!("attached to {}", process.pid);
+            Self { process, input: open("CONIN$"), output: open("CONOUT$") }
+        }
+    }
+    fn info(&self) -> Info {
+        let mut info = Info::default();
+        // SAFETY: live handle and valid output structure.
+        assert_ne!(unsafe { GetConsoleScreenBufferInfo(self.output, &mut info) }, 0, "{:?}: {}", self.output, std::io::Error::last_os_error());
+        info
+    }
+    /// Text of each visible row.
+    fn rows(&self) -> Vec<String> {
+        let window = self.info().window;
+        let width = (window.right - window.left + 1) as usize;
+        (window.top..=window.bottom).map(|y| {
+            let (mut text, mut read) = (vec![0u16; width], 0);
+            // SAFETY: the buffer has room for `width` units.
+            unsafe { ReadConsoleOutputCharacterW(self.output, text.as_mut_ptr(), width as u32, Coord { x: window.left, y }, &mut read); }
+            String::from_utf16_lossy(&text[..read as usize])
+        }).collect()
+    }
+    fn wait(&self, what: &str, test: impl Fn(&[String]) -> bool) -> Vec<String> {
+        let limit = Instant::now() + Duration::from_secs(15);
+        loop {
+            let rows = self.rows();
+            if test(&rows) { return rows; }
+            assert!(Instant::now() < limit, "timed out: {what}\n{}", rows.join("\n"));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    fn send(&self, record: Record) {
+        let mut written = 0;
+        // SAFETY: a single valid record.
+        assert_ne!(unsafe { WriteConsoleInputW(self.input, &record, 1, &mut written) }, 0);
+    }
+    fn key(&self, vk: u16, ch: u16, control: u32) {
+        for down in [1, 0] { self.send(Record { kind: 1, event: Event { key: Key { down, repeat: 1, vk, scan: 0, ch, control } } }); }
+    }
+    fn mouse(&self, x: usize, y: usize, buttons: u32, flags: u32) {
+        let window = self.info().window;
+        let at = Coord { x: window.left + x as i16, y: window.top + y as i16 };
+        self.send(Record { kind: 2, event: Event { mouse: Mouse { at, buttons, control: 0, flags } } });
+    }
+    fn resize(&self, columns: i16, rows: i16) {
+        // SAFETY: live handle; the window shrinks first so the buffer is never smaller than it.
+        unsafe {
+            SetConsoleWindowInfo(self.output, 1, &Rect { left: 0, top: 0, right: 0, bottom: 0 });
+            SetConsoleScreenBufferSize(self.output, Coord { x: columns, y: rows });
+            SetConsoleWindowInfo(self.output, 1, &Rect { left: 0, top: 0, right: columns - 1, bottom: rows - 1 });
+        }
+    }
+    fn assert_clean_exit(&self, how: &str) {
+        let (mut code, mut mode) = (u32::MAX, 0);
+        // SAFETY: live handles and valid outputs. This process keeps the console alive after the program ends.
+        unsafe {
+            assert_eq!(WaitForSingleObject(self.process.process, 10_000), 0, "{how} did not close the program");
+            GetExitCodeProcess(self.process.process, &mut code);
+            GetConsoleMode(self.input, &mut mode);
+        }
+        assert_eq!(code, 0, "{how}: exit code");
+        assert_ne!(mode & 1, 0, "{how}: the console input mode was not restored");
+    }
+}
+impl Drop for Session {
+    // SAFETY: handles owned by this session.
+    fn drop(&mut self) { unsafe { TerminateProcess(self.process.process, 1); for h in [self.process.process, self.process.thread, self.input, self.output] { CloseHandle(h); } FreeConsole(); } }
+}
+fn header(rows: &[String]) -> Option<(usize, &String)> { rows.iter().enumerate().find(|(_, r)| r.contains("PROCESS (") && r.contains("PID")) }
+fn column(row: &str, name: &str) -> usize { row[..row.find(name).unwrap()].chars().count() }
+fn first_pid(rows: &[String]) -> Option<u32> {
+    let (y, head) = header(rows)?;
+    let end = column(head, "PID") + 5;
+    rows.get(y + 1)?.chars().take(end).collect::<String>().split_whitespace().last()?.parse().ok()
+}
+
+#[test]
+fn keys_mouse_resize_and_ctrl_c() {
+    let s = Session::start();
+    s.resize(110, 32);
+    s.wait("first sample", |r| header(r).is_some_and(|(_, h)| !h.contains("PROCESS (0)")));
+
+    s.key(0x4d, b'm'.into(), 0);
+    s.wait("M sorts by RAM", |r| header(r).is_some_and(|(_, h)| h.contains("RAM MiB ▼")));
+
+    // A click on the header sorts, and a second one reverses the order.
+    let rows = s.wait("header", |r| header(r).is_some());
+    let (y, head) = header(&rows).unwrap();
+    let x = column(head, "PID") + 1;
+    s.mouse(x, y, 1, 0); s.mouse(x, y, 0, 0);
+    let rows = s.wait("a click sorts by PID", |r| header(r).is_some_and(|(_, h)| h.contains("PID ▲")));
+    let first = first_pid(&rows).expect("PID of the first row");
+    // The wheel scrolls towards higher PIDs.
+    s.mouse(x, y + 3, (-120i32 << 16) as u32, 4);
+    s.wait("the wheel scrolls", |r| first_pid(r).is_some_and(|p| p > first));
+
+    for (columns, lines) in [(70, 20), (120, 36)] {
+        s.resize(columns, lines);
+        let now = s.info().window;
+        let (width, height) = ((now.right - now.left + 1) as usize, (now.bottom - now.top + 1) as usize);
+        s.wait("the panel follows the new size", |r| r.len() == height && r[0].contains("RUST TERMINAL TASK MONITOR")
+            && r[height - 1].contains("move") && header(r).is_some_and(|(_, h)| h.contains("RAM MiB") && h.trim_end().chars().count() + 4 > width));
+    }
+    s.key(0x43, 3, 8);
+    s.assert_clean_exit("Ctrl+C as a key");
+    drop(s);
+
+    let s = Session::start();
+    s.wait("second start", |r| header(r).is_some());
+    // SAFETY: this process ignores the signal it is about to send to its own console.
+    unsafe { SetConsoleCtrlHandler(std::ptr::null(), 1); assert_ne!(GenerateConsoleCtrlEvent(0, 0), 0); }
+    s.assert_clean_exit("Ctrl+C as a signal");
+    println!("keys, header click, wheel, two sizes and both kinds of Ctrl+C: ok");
+}

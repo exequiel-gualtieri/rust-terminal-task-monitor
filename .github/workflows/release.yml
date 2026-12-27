@@ -1,0 +1,26 @@
+# Pushing a v* tag builds and publishes the executables with their SHA-256 checksum.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Package and publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = "taskmon-$env:TAG-windows-x64.zip"
+          Compress-Archive -Path target/release/taskmon.exe, target/release/taskmon-gui.exe, LICENSE, NOTICE, README.md -DestinationPath $zip
+          "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Set-Content "$zip.sha256"
+          gh release create $env:TAG $zip "$zip.sha256" --verify-tag --generate-notes --title "Rust Terminal Task Monitor $env:TAG"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

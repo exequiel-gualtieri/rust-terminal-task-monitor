@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Rust Terminal Task Monitor: mira qué está haciendo tu PC</title>
+<meta name="description" content="Monitor de procesos animado para la terminal de Windows. Gráficas en braille, bloques o ASCII. Pruébalo en la página, sin instalar nada.">
+<meta name="theme-color" content="#1a35c4">
+<link rel="canonical" href="https://rust-terminal-task-monitor.netlify.app/es/">
+<link rel="alternate" hreflang="en" href="https://rust-terminal-task-monitor.netlify.app/">
+<link rel="alternate" hreflang="es" href="https://rust-terminal-task-monitor.netlify.app/es/">
+<link rel="alternate" hreflang="x-default" href="https://rust-terminal-task-monitor.netlify.app/">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="es_ES">
+<meta property="og:title" content="Rust Terminal Task Monitor">
+<meta property="og:description" content="Mira qué está haciendo tu PC. Un monitor de procesos animado para la terminal de Windows.">
+<meta property="og:url" content="https://rust-terminal-task-monitor.netlify.app/es/">
+<meta property="og:image" content="https://rust-terminal-task-monitor.netlify.app/cover.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preload" href="/fonts/doto.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/panel.js"></script>
+</head>
+<body>
+<a class="skip" href="#contenido">Saltar al contenido</a>
+
+<header class="top wrap">
+  <a class="name" href="/es/">Rust Terminal Task Monitor</a>
+  <nav aria-label="Principal">
+    <a href="#dibujo">Cómo dibuja</a>
+    <a href="#instalar">Instalar</a>
+    <a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor">Código en GitHub</a>
+    <a href="/" lang="en" hreflang="en">English</a>
+  </nav>
+</header>
+
+<main id="contenido">
+  <section class="hero wrap">
+    <h1>Mira qué está haciendo tu PC</h1>
+    <div class="intro">
+      <p>Un monitor de procesos para la terminal de Windows que se entiende de un vistazo. Lo que carga el equipo sube, cambia de color y se mueve.</p>
+      <a class="button" href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/latest">Descargar para Windows</a>
+    </div>
+  </section>
+
+  <section class="stage" aria-labelledby="probar">
+    <div class="wrap">
+      <h2 id="probar" class="visually-hidden">Pruébalo aquí</h2>
+      <div id="panel" class="panel" tabindex="0" role="application" aria-label="Panel de demostración" aria-describedby="panel-ayuda">
+        <canvas id="pantalla" aria-hidden="true"></canvas>
+        <noscript><img src="/demo.png" alt="El panel: gráficas de CPU y RAM sobre una lista de procesos con barras de color" width="990" height="540"></noscript>
+      </div>
+      <div class="controls" id="controles" hidden>
+        <button type="button" class="button" data-burst>Abrir compiler.exe</button>
+        <div class="keys" role="group" aria-label="Teclas del panel">
+          <button type="button" data-key="c"><kbd>C</kbd> CPU</button>
+          <button type="button" data-key="m"><kbd>M</kbd> RAM</button>
+          <button type="button" data-key="n"><kbd>N</kbd> Nombre</button>
+          <button type="button" data-key="g"><kbd>G</kbd> Detalle</button>
+          <button type="button" data-key="a"><kbd>A</kbd> ASCII</button>
+          <button type="button" data-key="+" aria-label="Más, acercar el tiempo"><kbd>+</kbd></button>
+          <button type="button" data-key="-" aria-label="Menos, alejar el tiempo"><kbd>-</kbd></button>
+          <button type="button" id="pausa" aria-pressed="false"><kbd>Espacio</kbd> <span>Pausar</span></button>
+        </div>
+      </div>
+      <p class="note" id="panel-ayuda">Es el programa real funcionando en tu navegador, con procesos inventados: no lee nada de tu equipo. Haz clic en el panel para usar las flechas, la rueda y las teclas.</p>
+      <p class="visually-hidden" id="aviso" role="status"></p>
+    </div>
+  </section>
+
+  <section class="cells" id="dibujo" aria-labelledby="dibujo-titulo">
+    <div class="wrap">
+      <h2 id="dibujo-titulo">Una terminal solo sabe escribir letras</h2>
+      <p class="lead">Así que las gráficas se escriben. Esta es la misma carga de CPU, ampliada, en los tres modos. Cada cuadro de la rejilla es un único carácter.</p>
+      <div class="lenses">
+        <figure>
+          <canvas data-lens="0" width="288" height="192" role="img" aria-label="Gráfica ampliada dibujada con puntos braille"></canvas>
+          <figcaption><strong>Braille</strong> Ocho puntos por carácter. Es el que más detalle da y el que verás al abrirlo en Windows Terminal.</figcaption>
+        </figure>
+        <figure>
+          <canvas data-lens="1" width="288" height="192" role="img" aria-label="Gráfica ampliada dibujada con medios bloques de color"></canvas>
+          <figcaption><strong>Bloques</strong> Dos píxeles por carácter, con colores que se mezclan. Se elige solo si tu fuente no tiene braille.</figcaption>
+        </figure>
+        <figure>
+          <canvas data-lens="2" width="288" height="192" role="img" aria-label="Gráfica ampliada dibujada con signos ASCII"></canvas>
+          <figcaption><strong>ASCII</strong> Puntos, iguales y almohadillas. Funciona en cualquier consola, también en las más antiguas.</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="facts wrap" aria-labelledby="solo-mira">
+    <h2 id="solo-mira">Solo mira</h2>
+    <dl>
+      <div><dt>No cierra procesos</dt><dd>Ni los pausa ni los cambia. No puedes romper nada por pulsar una tecla.</dd></div>
+      <div><dt>No pide permisos de administrador</dt><dd>Lee lo mismo que cualquier usuario puede consultar en Windows.</dd></div>
+      <div><dt>No se conecta a nada</dt><dd>Sin red, sin telemetría y sin archivos guardados en el disco.</dd></div>
+      <div><dt>No trae dependencias</dt><dd>Rust y las funciones de Windows. Todo el código está en el repositorio y puedes leerlo.</dd></div>
+    </dl>
+  </section>
+
+  <section class="versus" aria-labelledby="versus-titulo">
+    <div class="wrap">
+      <h2 id="versus-titulo">Comparado con el Administrador de tareas</h2>
+      <table>
+        <thead><tr><td></td><th scope="col">Memoria</th><th scope="col">CPU, parte de un núcleo</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Este monitor, con su consola</th><td>24 MB <meter min="0" max="230" value="24">24 de 230 MB</meter></td><td>5,0 a 5,6 % <meter min="0" max="9.5" value="5.3">5,3 %</meter></td></tr>
+          <tr><th scope="row">Administrador de tareas</th><td>230 MB <meter min="0" max="230" value="230">230 MB</meter></td><td>8,6 a 9,5 % <meter min="0" max="9.5" value="9.05">9 %</meter></td></tr>
+        </tbody>
+      </table>
+      <p class="note">Medido en un solo PC con los dos abiertos a la vez, en la consola clásica y sin contar la GPU. El Administrador de tareas hace muchas más cosas, y el resultado cambia de un equipo a otro. Mira <a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/blob/main/docs/benchmarks.md" hreflang="en">todos los resultados</a>, también los que gana el Administrador de tareas.</p>
+    </div>
+  </section>
+
+  <section class="install" id="instalar" aria-labelledby="instalar-titulo">
+    <div class="wrap">
+      <h2 id="instalar-titulo">Instalar</h2>
+      <div class="ways">
+        <div>
+          <h3>Descargar</h3>
+          <p>Baja el <code>.zip</code>, descomprímelo y abre <code>taskmon.exe</code>. Para Windows 10 y 11 de 64 bits.</p>
+          <a class="button" href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/latest">Descargar para Windows</a>
+          <p class="small">El programa no está firmado, así que Windows puede mostrar un aviso la primera vez. Junto al <code>.zip</code> tienes su suma SHA-256 para comprobarlo.</p>
+        </div>
+        <div>
+          <h3>Compilar</h3>
+          <p>Con <a href="https://rustup.rs">Rust</a> 1.82 o posterior:</p>
+          <pre id="comandos" tabindex="0"><code>git clone https://github.com/exequiel-gualtieri/rust-terminal-task-monitor.git
+cd rust-terminal-task-monitor
+cargo build --release
+.\target\release\taskmon.exe</code></pre>
+          <button type="button" class="button" id="copiar" hidden>Copiar comandos</button>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap">
+  <p>Hecho por <a href="https://github.com/exequiel-gualtieri">Exequiel Gualtieri</a>. Código abierto con <a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/blob/main/LICENSE">licencia AGPL-3.0</a>.</p>
+</footer>
+</body>
+</html>

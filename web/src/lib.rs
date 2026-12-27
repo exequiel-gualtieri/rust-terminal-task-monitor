@@ -1,0 +1,101 @@
+//! Bridge between the terminal panel and the page. Uses the program's own src/tui.rs:
+//! each frame returns the ANSI text a terminal would receive.
+#[allow(dead_code)]
+#[path = "../../src/model.rs"]
+mod model;
+#[allow(dead_code)]
+#[path = "../../examples/simulation/mod.rs"]
+mod simulation;
+#[allow(dead_code)]
+#[path = "../../src/tui.rs"]
+mod tui;
+use std::time::{Duration, Instant};
+use tui::{App, Canvas, Input};
+
+const WARM_UP: f64 = 30.0;
+const BURST: f64 = 11.0;
+
+pub struct Demo { app: App, canvas: Canvas, text: String, origin: Instant, time: f64, next_graph: f64, next_rows: f64, sequence: u64, burst_at: f64 }
+impl Demo {
+    fn burst(&self, t: f64) -> f64 {
+        let t = t - self.burst_at;
+        if !(0.0..BURST).contains(&t) { return 0.0; }
+        (t / 1.5).min(1.0) * ((BURST - t) / 2.0).min(1.0)
+    }
+    fn now(&self) -> Instant { self.origin + Duration::from_secs_f64(self.time) }
+    fn advance(&mut self, t: f64) {
+        self.time = t;
+        let (now, burst) = (self.now(), self.burst(t));
+        if t >= self.next_graph {
+            let (cpu, memory) = simulation::global(t, burst);
+            self.app.sample(Some(cpu), memory, now);
+            self.next_graph = t + tui::GRAPH_PERIOD.as_secs_f64();
+        }
+        if t >= self.next_rows {
+            self.sequence += 1;
+            self.app.ingest(simulation::snapshot(t, burst, self.sequence), now);
+            self.next_rows = t + 1.0;
+        }
+        self.app.draw(&mut self.canvas, now);
+    }
+}
+
+/// `style`: 0 braille, 1 blocks, 2 ASCII. The page releases the panel with `demo_free`.
+#[no_mangle]
+pub extern "C" fn demo_new(columns: usize, rows: usize, style: u32, spanish: u32) -> *mut Demo {
+    // This target has no clock and Instant::now() fails: the page provides the time.
+    // SAFETY: here Instant is a duration from a fixed origin, and all zeros is the zero duration.
+    let zero: Instant = unsafe { std::mem::zeroed() };
+    let mut demo = Demo { app: App::new(style == 2, style == 0, if spanish == 0 { tui::Lang::En } else { tui::Lang::Es }), canvas: Canvas::new(columns, rows), text: String::new(),
+        origin: zero + Duration::from_secs(3600), time: 0.0, next_graph: 0.0, next_rows: 0.0, sequence: 0, burst_at: WARM_UP + 2.0 };
+    // Starts with a full graph.
+    for i in 0..(WARM_UP * 15.0) as u32 { demo.advance(f64::from(i) / 15.0); }
+    Box::into_raw(Box::new(demo))
+}
+/// # Safety
+/// `demo` comes from `demo_new` and is not used again.
+#[no_mangle]
+pub unsafe extern "C" fn demo_free(demo: *mut Demo) { drop(Box::from_raw(demo)); }
+/// # Safety
+/// `demo` comes from `demo_new` and is still alive. Same for the other functions.
+#[no_mangle]
+pub unsafe extern "C" fn demo_resize(demo: *mut Demo, columns: usize, rows: usize) { (*demo).canvas = Canvas::new(columns, rows); }
+/// Draws the instant `seconds` after the start and returns the length of the text.
+/// # Safety
+/// See `demo_resize`.
+#[no_mangle]
+pub unsafe extern "C" fn demo_frame(demo: *mut Demo, seconds: f64) -> usize {
+    let demo = &mut *demo;
+    demo.advance(WARM_UP + seconds.max(0.0));
+    demo.canvas.flush(&mut demo.text);
+    demo.text.len()
+}
+/// # Safety
+/// See `demo_resize`. The text is valid until the next frame.
+#[no_mangle]
+pub unsafe extern "C" fn demo_text(demo: *const Demo) -> *const u8 { (*demo).text.as_ptr() }
+/// Movement keys from 1 to 6; the rest are characters.
+/// # Safety
+/// See `demo_resize`.
+#[no_mangle]
+pub unsafe extern "C" fn demo_key(demo: *mut Demo, code: u32) {
+    let input = match code {
+        1 => Input::Up, 2 => Input::Down, 3 => Input::PageUp, 4 => Input::PageDown, 5 => Input::Home, 6 => Input::End,
+        _ => match char::from_u32(code) { Some(c) if !matches!(c, 'q' | 'Q') => Input::Char(c), _ => return },
+    };
+    let now = (*demo).now();
+    (*demo).app.handle(input, now);
+}
+/// # Safety
+/// See `demo_resize`.
+#[no_mangle]
+pub unsafe extern "C" fn demo_wheel(demo: *mut Demo, steps: i32) { let now = (*demo).now(); (*demo).app.handle(Input::Wheel(steps), now); }
+/// # Safety
+/// See `demo_resize`.
+#[no_mangle]
+pub unsafe extern "C" fn demo_click(demo: *mut Demo, x: usize, y: usize) { let now = (*demo).now(); (*demo).app.handle(Input::Click(x, y), now); }
+/// Opens compiler.exe, which loads the CPU for a few seconds.
+/// # Safety
+/// See `demo_resize`.
+#[no_mangle]
+pub unsafe extern "C" fn demo_burst(demo: *mut Demo) { if (*demo).burst((*demo).time) == 0.0 { (*demo).burst_at = (*demo).time; } }

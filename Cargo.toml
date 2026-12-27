@@ -1,0 +1,24 @@
+[package]
+name = "rust-terminal-task-monitor"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Animated process monitor for the Windows terminal, with braille, block and ASCII graphs"
+license = "AGPL-3.0-only"
+repository = "https://github.com/exequiel-gualtieri/rust-terminal-task-monitor"
+readme = "README.md"
+keywords = ["windows", "terminal", "ascii", "monitor", "process"]
+categories = ["command-line-utilities"]
+default-run = "taskmon"
+publish = false
+
+[[bin]]
+name = "taskmon"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

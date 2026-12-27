@@ -1,0 +1,16 @@
+# Contributing
+
+Bug reports, ideas and small changes are welcome, in English or Spanish.
+
+**Reporting a bug.** Include your Windows version, terminal, window size and the steps to repeat it. Before posting a screenshot, check that your process names reveal nothing private.
+
+**Proposing a change**
+1. `cargo test` must pass on Windows.
+2. If you change the drawing, check `cargo run --example demo` in the three modes (`G` and `A`).
+3. Every `unsafe` block needs a `SAFETY` comment explaining why it is correct.
+4. Your contribution is published under the project's license, AGPL-3.0-only with the terms in `NOTICE`.
+
+**Principles**
+- Read-only. No features that end or change processes.
+- No dependencies, network or telemetry.
+- Motion must represent real data.

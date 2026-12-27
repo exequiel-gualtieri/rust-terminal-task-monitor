@@ -1,0 +1,62 @@
+//! Tour of the interface with made-up processes. Works on any system.
+//!
+//! `cargo run --example demo` plays it in the terminal (110x30 or larger).
+//! `cargo run --example demo -- frames.txt` saves the frames for tools/make_gif.py.
+#[allow(dead_code)]
+#[path = "../src/model.rs"]
+mod model;
+#[allow(dead_code)]
+#[path = "../src/tui.rs"]
+mod tui;
+mod simulation;
+use simulation::{global, snapshot};
+use std::io::Write;
+use std::time::{Duration, Instant};
+use tui::{App, Canvas, Input};
+
+const WIDTH: usize = 110;
+const HEIGHT: usize = 30;
+const FPS: u64 = 30;
+const WARM_UP: u64 = 30; // seconds beforehand, to start with a full graph
+const LENGTH: u64 = 18;
+/// Load of the process that appears halfway through.
+fn burst(t: f64) -> f64 {
+    let t = t - WARM_UP as f64;
+    if !(3.0..13.0).contains(&t) { return 0.0; }
+    ((t - 3.0) / 1.5).min(1.0) * ((13.0 - t) / 2.0).min(1.0)
+}
+
+fn main() -> std::io::Result<()> {
+    let file = std::env::args().nth(1);
+    let mut out: Box<dyn Write> = match &file {
+        Some(path) => Box::new(std::io::BufWriter::new(std::fs::File::create(path)?)),
+        None => Box::new(std::io::stdout()),
+    };
+    if file.is_none() { write!(out, "\x1b[?1049h\x1b[?25l\x1b[2J")?; }
+    let (mut app, mut canvas, mut text) = (App::new(false, true, tui::Lang::En), Canvas::new(WIDTH, HEIGHT), String::new());
+    // Second of the tour, key and repetitions.
+    let mut script = vec![(5.0, Input::Down, 3), (7.5, Input::Char('m'), 1), (9.0, Input::Wheel(2), 1), (10.2, Input::Home, 1),
+        (10.8, Input::Char('c'), 1), (12.5, Input::Char('g'), 1), (14.5, Input::Char('a'), 1), (16.5, Input::Char('a'), 1)];
+    let start = Instant::now();
+    for frame in 0..(WARM_UP + LENGTH) * FPS {
+        let t = frame as f64 / FPS as f64;
+        let now = start + Duration::from_secs_f64(t);
+        let (cpu, memory) = global(t, burst(t));
+        if frame % FPS == 0 {
+            app.ingest(snapshot(t, burst(t), frame / FPS + 1), now);
+        }
+        if frame % 8 == 0 { app.sample(Some(cpu), memory, now); }
+        while script.first().is_some_and(|s| t - WARM_UP as f64 >= s.0) {
+            let (_, input, times) = script.remove(0);
+            for _ in 0..times { app.handle(input, now); }
+        }
+        app.draw(&mut canvas, now);
+        if frame < WARM_UP * FPS { continue; }
+        if file.is_some() && frame % 2 == 1 { continue; } // the file runs at 15 frames per second
+        canvas.flush(&mut text);
+        out.write_all(text.as_bytes())?;
+        if file.is_some() { out.write_all(b"\x1e")?; } else { out.flush()?; std::thread::sleep(Duration::from_millis(1000 / FPS)); }
+    }
+    if file.is_none() { write!(out, "\x1b[0m\x1b[?25h\x1b[?1049l")?; }
+    out.flush()
+}

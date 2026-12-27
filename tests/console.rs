@@ -203,3 +203,49 @@ fn keys_mouse_resize_settings_and_ctrl_c() {
     let _ = std::fs::remove_dir_all(&folder);
     println!("keys, header click, wheel, two sizes, settings file and both kinds of Ctrl+C: ok");
 }
+
+/// Genuine loopback downloads with the preview-only fixed origin; no public asset is needed.
+#[cfg(feature="module-preview")]
+#[test]
+fn real_module_download_and_activation() {
+    use std::{io::{Read,Write},net::TcpListener,sync::{Arc,atomic::{AtomicUsize,Ordering}},thread};
+    let (Ok(exe),Ok(disk),Ok(network))=(std::env::var("TASKMON_EXE"),std::env::var("TASKMON_TEST_DISK"),std::env::var("TASKMON_TEST_NETWORK")) else { eprintln!("Set TASKMON_EXE, TASKMON_TEST_DISK and TASKMON_TEST_NETWORK to the pinned release preview artifacts");return };
+    let disk=std::fs::read(disk).unwrap();let network=std::fs::read(network).unwrap();
+    let disk_name="taskmon-module-disk-v0.5.0-windows-x64.exe";let net_name="taskmon-module-network-v0.5.0-windows-x64.exe";
+    let folder=std::env::temp_dir().join(format!("taskmon-modules-test-{}",std::process::id()));std::fs::create_dir(&folder).unwrap();
+    let local=folder.join("taskmon.exe");std::fs::copy(exe,&local).unwrap();
+    let listener=TcpListener::bind("127.0.0.1:4399").unwrap();listener.set_nonblocking(true).unwrap();
+    let hits=Arc::new(AtomicUsize::new(0));let count=hits.clone();let fixtures=(disk.clone(),network.clone());
+    let server=thread::spawn(move||{
+        let deadline=Instant::now()+Duration::from_secs(90);
+        while count.load(Ordering::Acquire)<2 && Instant::now()<deadline {
+            let Ok((mut stream,_))=listener.accept()else{thread::sleep(Duration::from_millis(20));continue};
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();let mut header=Vec::new();let mut b=[0u8;1];
+            while header.len()<8192 && !header.ends_with(b"\r\n\r\n"){if stream.read_exact(&mut b).is_err(){break}header.push(b[0]);}
+            let line=String::from_utf8_lossy(&header); let first=line.lines().next().unwrap_or("");
+            let body=if first.starts_with(&format!("GET /{disk_name} ")){&fixtures.0}else if first.starts_with(&format!("GET /{net_name} ")){&fixtures.1}else{let _=stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");continue};
+            count.fetch_add(1,Ordering::AcqRel);write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+            for chunk in body.chunks(2048){stream.write_all(chunk).unwrap();stream.flush().unwrap();thread::sleep(Duration::from_millis(18));}
+        }
+        assert_eq!(count.load(Ordering::Acquire),2);
+    });
+    let s=Session::start(&local);for _ in 0..10 {s.resize(120,36);let w=s.info().window;if w.right-w.left>=100{break}thread::sleep(Duration::from_millis(100));}s.wait("first sample",|r|header(r).is_some_and(|(_,h)|!h.contains("PROCESS (0)")));
+    assert_eq!(hits.load(Ordering::Acquire),0);assert!(!folder.join("modules").exists(),"no downloads without a request");
+    let down=||s.key(0x28,0,0x100);let enter=||s.key(0x0d,13,0);let settings=||s.key(0x53,b's'.into(),0);
+    settings();s.wait("modules displayed",|r|r.iter().any(|r|r.contains("MODULES"))&&r.iter().any(|r|r.contains("Disk")&&r.contains("Download")));
+    for _ in 0..7{down();}enter();s.wait("disk progress",|r|r.iter().any(|r|r.contains("Disk")&&r.contains('[')&&r.contains('%')));
+    s.wait("disk installed",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Activate")));assert_eq!(std::fs::read(folder.join("modules").join(disk_name)).unwrap(),disk);
+    enter();s.wait("disk active",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Deactivate")));
+    down();enter();s.wait("network progress",|r|r.iter().any(|r|r.contains("Network")&&r.contains('[')&&r.contains('%')));
+    s.wait("network installed",|r|r.iter().any(|r|r.contains("Network")&&r.contains("Activate")));assert_eq!(std::fs::read(folder.join("modules").join(net_name)).unwrap(),network);
+    enter();s.wait("network active",|r|r.iter().any(|r|r.contains("Network")&&r.contains("Deactivate")));settings();
+    s.wait("real rate strips",|r|r.iter().any(|l|l.contains("DISK")&&l.contains("Read:"))&&r.iter().any(|l|l.contains("NETWORK")&&l.contains("Down:")));
+    settings();for _ in 0..7{down();}enter();s.wait("disk stopped",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Activate")));down();enter();s.wait("network stopped",|r|r.iter().any(|r|r.contains("Network")&&r.contains("Activate")));settings();
+    s.wait("both strips hidden",|r|r.iter().all(|l|!l.contains("DISK")&&!l.contains("NETWORK")));
+    s.key(0x51,b'q'.into(),0);s.assert_clean_exit("module test quit");drop(s);server.join().unwrap();
+    assert!(std::fs::read_to_string(folder.join("taskmon.ini")).unwrap().contains("module_disk = no"));
+    assert!(std::fs::read_to_string(folder.join("taskmon.ini")).unwrap().contains("module_network = no"));
+    // Folder created solely for this test; the local fixture binaries are reproducible.
+    let _=std::fs::remove_dir_all(&folder);
+    println!("no startup downloads; both modules streamed, verified, installed, activated, sampled and disabled");
+}

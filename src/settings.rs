@@ -9,7 +9,15 @@ pub enum Colors { Night, Amber, Light, Contrast, Windows }
 pub enum Drawing { Auto, Braille, Blocks, Ascii }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Item { Lang, Colors, Drawing, GraphTime, Smooth, Interval, Gpu }
+pub enum Item { Lang, Colors, Drawing, GraphTime, Smooth, Interval, Gpu, Disk, Network }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ModuleKind { Disk, Network }
+impl ModuleKind {
+    pub const ALL: [Self; 2] = [Self::Disk, Self::Network];
+    pub fn index(self) -> usize { match self { Self::Disk => 0, Self::Network => 1 } }
+    pub fn id(self) -> &'static str { match self { Self::Disk => "disk", Self::Network => "network" } }
+    pub fn item(self) -> Item { match self { Self::Disk => Item::Disk, Self::Network => Item::Network } }
+}
 pub const ITEMS: [Item; 7] = [Item::Lang, Item::Colors, Item::Drawing, Item::GraphTime, Item::Smooth, Item::Interval, Item::Gpu];
 
 const LANGS: [(Lang, &str); 2] = [(Lang::En, "en"), (Lang::Es, "es")];
@@ -29,10 +37,12 @@ pub struct Settings {
     pub smooth: bool,
     pub interval: u64, // 500 to 5000 ms
     pub gpu: bool,
+    pub disk: bool,
+    pub network: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { lang: Lang::En, colors: Colors::Night, drawing: Drawing::Auto, graph_time: 2, smooth: false, interval: 1000, gpu: true }
+        Self { lang: Lang::En, colors: Colors::Night, drawing: Drawing::Auto, graph_time: 2, smooth: false, interval: 1000, gpu: true, disk: false, network: false }
     }
 }
 
@@ -45,6 +55,8 @@ fn turn<T: Copy + PartialEq>(list: &[(T, &str)], value: T, forward: bool) -> T {
 }
 
 impl Settings {
+    pub fn module_active(&self, kind: ModuleKind) -> bool { match kind { ModuleKind::Disk => self.disk, ModuleKind::Network => self.network } }
+    pub fn set_module(&mut self, kind: ModuleKind, active: bool) { match kind { ModuleKind::Disk => self.disk = active, ModuleKind::Network => self.network = active } }
     /// Anything missing, unknown or out of range keeps its default value.
     pub fn parse(text: &str) -> Self {
         let mut s = Self::default();
@@ -60,6 +72,8 @@ impl Settings {
                 "smooth" => s.smooth = find(&SWITCH, &value).unwrap_or(s.smooth),
                 "interval_ms" => s.interval = value.parse().ok().filter(|n| (500..=5000).contains(n)).unwrap_or(s.interval),
                 "gpu" => s.gpu = find(&SWITCH, &value).unwrap_or(s.gpu),
+                "module_disk" => s.disk = find(&SWITCH, &value).unwrap_or(s.disk),
+                "module_network" => s.network = find(&SWITCH, &value).unwrap_or(s.network),
                 _ => {}
             }
         }
@@ -78,6 +92,8 @@ impl Settings {
             "# Always 30 frames per second, at about twice the CPU cost: yes, no".into(), format!("smooth = {}", name(&SWITCH, self.smooth)),
             "# Time between readings of the process list: 500 to 5000".into(), format!("interval_ms = {}", self.interval),
             "# Monitor the graphics card (disable collection and display): yes, no".into(), format!("gpu = {}", name(&SWITCH, self.gpu)),
+            "# Optional downloaded modules. Never downloaded automatically.".into(),
+            format!("module_disk = {}", name(&SWITCH, self.disk)), format!("module_network = {}", name(&SWITCH, self.network)),
         ];
         lines.join("\r\n") + "\r\n"
     }
@@ -89,6 +105,8 @@ impl Settings {
             Item::GraphTime => self.graph_time = (self.graph_time - 1 + if forward { 1 } else { GRAPH_TIMES - 1 }) % GRAPH_TIMES + 1,
             Item::Smooth => self.smooth = !self.smooth,
             Item::Gpu => self.gpu = !self.gpu,
+            Item::Disk => self.disk = !self.disk,
+            Item::Network => self.network = !self.network,
             // The file and the command line accept values between these.
             Item::Interval => self.interval = if forward { INTERVALS.into_iter().find(|n| *n > self.interval).unwrap_or(INTERVALS[0]) }
                 else { INTERVALS.into_iter().rev().find(|n| *n < self.interval).unwrap_or(INTERVALS[3]) },
@@ -104,6 +122,8 @@ impl Settings {
             Item::Smooth => self.smooth = from.smooth,
             Item::Interval => self.interval = from.interval,
             Item::Gpu => self.gpu = from.gpu,
+            Item::Disk => self.disk = from.disk,
+            Item::Network => self.network = from.network,
         }
     }
 }

@@ -14,7 +14,7 @@
 
 - **Pensado para verse.** Las gráficas se mueven, las barras crecen y bajan, y el color dice qué va cargado antes de leer un número.
 - **Detallado.** 2x4 puntos por carácter, con CPU y RAM leídas cuatro veces por segundo, y la GPU dos.
-- **Prudente.** Solo lectura: no cierra procesos, no pide administrador, y no usa la red. El único archivo que escribe es el de sus ajustes.
+- **Prudente.** Solo lectura: no cierra procesos ajenos ni solicita permisos de administrador. No hay conexiones en segundo plano ni telemetría; solo descarga un módulo oficial cuando lo solicitas.
 - **Sin dependencias de terceros.** Rust y las funciones de Windows.
 
 ## Instalar
@@ -39,15 +39,22 @@ Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior: `cargo bui
 
 `--smooth` mantiene siempre 30 fotogramas por segundo, con cerca del doble de CPU. El resto de opciones, con `--help`.
 
+### Módulos opcionales (0.5.0)
+
+En Ajustes (`S`), selecciona Disco o Red y Descargar. La barra refleja los bytes recibidos de verdad. El núcleo comprueba el SHA-256 exacto fijado al construir la versión oficial: rechaza archivos inválidos e instala solo el recurso compatible. Una vez instalado, elige Activar o Desactivar; el proceso propio de cada módulo se detiene al desactivarlo. El núcleo funciona sin conexión y sin módulos instalados. Los binarios opcionales viven en `modules/` junto a `taskmon.exe`. No hay registros, informes ni captura de tráfico. Disco muestra tasas agregadas de lectura/escritura física; Red muestra bajada/subida agregadas de interfaces activas (físicas o, si no hay, virtuales). No hay desglose por proceso. GPU sigue integrada.
+
+Una compilación de desarrollo sin los hashes oficiales desactiva intencionadamente las descargas. El workflow de publicación compila los módulos primero, fija sus hashes en el núcleo y publica cada paquete separado. La prueba local con la opción de loopback nunca se incluye en la versión pública.
+
 ## Comparado con el Administrador de tareas
-Medido con la versión 0.1.0, que no leía la GPU.
 
-| | CPU, parte de un núcleo | Memoria |
-|---|---|---|
-| Administrador de tareas | 8,6 a 9,5 % | 230 MB |
-| Este monitor, **con la consola que lo dibuja** | 5,0 a 5,6 % | 24 MB |
+Versión candidata 0.5.0 (`module-preview`, sin descargas durante la medición), dos rondas emparejadas de 30 segundos por modo, el 27 de diciembre de 2026:
 
-Los dos a la vez en un PC con 14 procesadores lógicos, el 27 de diciembre de 2026: dos pruebas de 40 segundos para la CPU y otras aparte para la memoria (*working set*). El panel iba en la consola clásica a 15 fotogramas por segundo, su ritmo normal; sube a 30 mientras lo usas. No se midieron el trabajo de la GPU ni el trabajo del escritorio, y el Administrador de tareas hace muchas más cosas. El resultado cambia mucho según el estado del equipo: mide el tuyo con `tools\measure-cost.cmd`.
+| Configuración | RAM Taskmon | RAM Administrador | Ahorro RAM | CPU Taskmon¹ | CPU Administrador¹ | Ahorro CPU |
+|---|---:|---:|---:|---:|---:|---:|
+| Núcleo (CPU/RAM/GPU) | 32,9 MiB | 217,7 MiB | 84,9 % | 17,16 % | 19,52 % | 12,1 % |
+| Disco y Red activos | 49,1 MiB | 218,4 MiB | 77,5 % | 16,25 % | 19,57 % | 17,0 % |
+
+¹ Porcentaje de un procesador lógico. Taskmon incluye su consola y los dos procesos de módulos cuando están activos; la RAM es el conjunto de trabajo medio sumado (puede contar páginas compartidas dos veces). Un PC con 14 procesadores lógicos, GPU activa, 15 FPS en reposo y Administrador de tareas abierto simultáneamente. La carga de fondo varió: son mediciones separadas, no demuestran que los módulos reduzcan CPU. No hay equivalencia de funciones ni se midió el compositor ni el trabajo de la GPU. Se puede reproducir con `tools\measure-modules.ps1` y los binarios candidatos con hashes fijados.
 
 Todos los resultados, también los que gana el Administrador de tareas: [docs/benchmarks.md](docs/benchmarks.md) (en inglés).
 

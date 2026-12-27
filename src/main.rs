@@ -1,4 +1,6 @@
 #[cfg(windows)] mod gpu;
+#[cfg(windows)] mod module_download;
+#[cfg(windows)] mod module_host;
 mod model;
 #[cfg(windows)] mod console;
 #[cfg(any(windows, test))] mod settings;
@@ -151,6 +153,9 @@ fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<
     let (mut events,mut text)=(Vec::new(),String::new());
     let mut next=Instant::now();
     let (mut ticks,mut next_graph)=(None,next);
+    let mut modules=module_host::Host::new(&app.settings);
+    for kind in settings::ModuleKind::ALL { app.set_module_active(kind, modules.active(kind)); }
+    app.set_module_views(modules.views());
     loop{
         let now=Instant::now();
         if let Some(s)=latest.lock().ok().and_then(|mut slot|slot.take()){app.ingest(s,now);}
@@ -166,6 +171,10 @@ fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<
         screen.read(&mut events);
         if !events.is_empty(){last_input=Some(now);}
         for e in events.drain(..){if !app.handle(e,now){return Ok(())}}
+        if let Some(kind)=app.take_module_request(){if let Some(active)=modules.request(kind){app.set_module_active(kind,active)}}
+        let stopped=modules.poll(now);
+        for kind in settings::ModuleKind::ALL{if stopped[kind.index()]{app.set_module_active(kind,false);}}
+        app.set_module_views(modules.views());
         let changes=app.take_changes();
         if !changes.is_empty(){
             for item in changes{store.settings.copy(item,&app.settings);}

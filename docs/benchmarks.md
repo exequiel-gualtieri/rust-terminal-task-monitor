@@ -1,6 +1,21 @@
 # Benchmarks
 
-Comparison with Windows Task Manager on December 27, 2026. All of it is from version 0.1.0, which did not read the GPU. Everything measured is here, including the runs this program did not win.
+Comparison with Windows Task Manager on December 27, 2026. Historical 0.1.0 results are retained below, including runs where Taskmon did not win.
+
+## 0.5.0 candidate, optional modules
+
+A local optimized build with the `module-preview` feature, SHA-256 core `7e7d31f8590ceaa362fe654b09d135aaee60ba1aebE769d9c7f5a2f6f9eddbc1` (case-insensitive). The preview flag changes only the allowed package origin; no downloads occurred while measuring. 14 logical CPUs, Windows classic console, GPU active in all configurations, 1 s process sampling, 15 FPS at idle. Each row pair ran simultaneously for approximately 30 seconds; two alternating rounds in order core, modules, modules, core. CPU is percentage of one logical core; RAM is mean working set summed over processes (shared pages may be counted twice). Taskmon includes its console host and both independent module processes when active. The Task Manager process is measured, not unrelated desktop compositing/GPU work. Desktop background activity was not controlled. Task Manager has many additional features; these are costs of the measured configurations, not equivalent functionality. The CPU difference between the two Taskmon modes is not evidence that modules reduce CPU because workload varied between runs.
+
+| Round | Mode | Task Manager CPU | Taskmon CPU | Task Manager RAM (MiB) | Taskmon RAM (MiB) |
+|---:|---|---:|---:|---:|---:|
+| 1 | Core | 20.895% | 17.464% | 216.31 | 32.21 |
+| 1 | Disk + Network | 18.923% | 15.648% | 217.91 | 50.04 |
+| 2 | Disk + Network | 20.225% | 16.845% | 218.79 | 48.12 |
+| 2 | Core | 18.152% | 16.852% | 219.18 | 33.60 |
+
+Mean core: 12.1% lower CPU and 84.9% lower RAM. Mean both modules active: 17.0% lower CPU and 77.5% lower RAM. Reproduction: `tools\measure-modules.ps1 -Seconds 30 -Rounds 2`, using the actual pinned module binaries and the same CPU/RAM/GPU settings. This is a developer benchmark only, not a reporting feature in the monitor.
+
+## Historical 0.1.0 (without GPU)
 
 ## Summary
 | | CPU, share of one core | Memory |

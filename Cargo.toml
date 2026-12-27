@@ -1,6 +1,6 @@
 [package]
 name = "rust-terminal-task-monitor"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.82"
 description = "Animated process monitor for the Windows terminal, with braille, block and ASCII graphs"
@@ -15,6 +15,9 @@ publish = false
 [[bin]]
 name = "taskmon"
 path = "src/main.rs"
+
+[features]
+module-preview = []
 
 [dependencies]
 

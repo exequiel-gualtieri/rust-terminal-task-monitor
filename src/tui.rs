@@ -1,6 +1,6 @@
 //! Terminal panel: state, animation and drawing. Never touches Windows; it only produces ANSI text.
 use crate::model::{GpuSample, Snapshot};
-use crate::settings::{Colors, Drawing, Item, Lang, Settings, GRAPH_TIMES, ITEMS};
+use crate::settings::{Colors, Drawing, Item, Lang, ModuleKind, Settings, GRAPH_TIMES, ITEMS};
 use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write;
@@ -136,6 +136,12 @@ struct Row {
 /// What happens to the settings when they change.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Storage { None, Saved, Failed }
+/// Host-owned state. A web/demo panel can omit modules entirely.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ModuleStatus { NotReady, Available, Downloading { received: u64, total: Option<u64> }, Installing, Installed, Active, Invalid, Failed }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ModuleView { pub status: ModuleStatus, pub rate: Option<(u64,u64)> }
+impl ModuleView { pub fn new(status: ModuleStatus) -> Self { Self { status, rate: None } } }
 
 /// Position of each area in the last frame, to translate clicks.
 #[derive(Default, Clone, Copy)]
@@ -178,6 +184,8 @@ pub struct App {
     pub stopped: bool,
     layout: Layout,
     last_tick: Option<Instant>,
+    modules: Option<[ModuleView; 2]>,
+    module_request: Option<ModuleKind>,
 }
 impl App {
     /// `fine`: the terminal can draw braille.
@@ -186,7 +194,7 @@ impl App {
             target_cpu: 0.0, target_gpu: 0.0, target_ram: 0.0, shown_cpu: 0.0, shown_gpu: 0.0, shown_ram: 0.0, cpu_ceiling: 20.0, gpu_ceiling: 20.0, memory: None, sequence: 0, sample_ms: 0.0, partial: 0, truncated: false, incomplete: false,
             last_sample: None, sort: Sort::Cpu, descending: true, selected: None, top: 0, shown_top: 0.0,
             last_scroll: None, paused: None, graph_clock: None,
-            settings, changes: Vec::new(), storage: Storage::None, editing: None, fine, epoch: None, stopped: false, layout: Layout::default(), last_tick: None }
+            settings, changes: Vec::new(), storage: Storage::None, editing: None, fine, epoch: None, stopped: false, layout: Layout::default(), last_tick: None, modules: None, module_request: None }
     }
 
     pub fn ingest(&mut self, s: Snapshot, now: Instant) {
@@ -250,6 +258,26 @@ impl App {
     }
     fn has_gpu(&self) -> bool { self.settings.gpu && self.card != Gpu::Missing }
     pub fn take_changes(&mut self) -> Vec<Item> { std::mem::take(&mut self.changes) }
+    pub fn set_module_views(&mut self, views: [ModuleView; 2]) { self.modules = Some(views); }
+    pub fn take_module_request(&mut self) -> Option<ModuleKind> { self.module_request.take() }
+    pub fn set_module_active(&mut self, kind: ModuleKind, active: bool) {
+        if self.settings.module_active(kind) != active { self.settings.set_module(kind, active); self.changed(kind.item()); }
+    }
+    fn settings_count(&self) -> usize { ITEMS.len() + if self.modules.is_some() { 3 } else { 0 } }
+    fn move_setting(&mut self, forward: bool) {
+        let count = self.settings_count();
+        self.editing = self.editing.map(|i| {
+            let mut j = if forward { (i + 1).min(count - 1) } else { i.saturating_sub(1) };
+            if self.modules.is_some() && j == ITEMS.len() { j = if forward { j+1 } else { j-1 }; }
+            j
+        });
+    }
+    fn activate_setting(&mut self, i: usize, forward: bool) {
+        if let Some(&item) = ITEMS.get(i) { self.change(item, forward); }
+        else if let Some(kind) = i.checked_sub(ITEMS.len()+1).and_then(|i|ModuleKind::ALL.get(i).copied()) {
+            if self.modules.is_some_and(|m| matches!(m[kind.index()].status, ModuleStatus::Available | ModuleStatus::Installed | ModuleStatus::Active | ModuleStatus::Failed)) { self.module_request=Some(kind); }
+        }
+    }
     fn changed(&mut self, item: Item) {
         if !self.changes.contains(&item) { self.changes.push(item); }
         if item == Item::Gpu {
@@ -318,9 +346,9 @@ impl App {
             Input::Quit | Input::Char('q' | 'Q') => return false,
             Input::Escape => { if self.editing.is_none() { return false; } self.editing = None; }
             Input::Char('s' | 'S') => self.editing = if self.editing.is_none() { Some(0) } else { None },
-            Input::Up if self.editing.is_some() => self.editing = self.editing.map(|i| i.saturating_sub(1)),
-            Input::Down if self.editing.is_some() => self.editing = self.editing.map(|i| (i + 1).min(ITEMS.len() - 1)),
-            Input::Left | Input::Right | Input::Enter => if let Some(i) = self.editing { self.change(ITEMS[i], input != Input::Left); },
+            Input::Up if self.editing.is_some() => self.move_setting(false),
+            Input::Down if self.editing.is_some() => self.move_setting(true),
+            Input::Left | Input::Right | Input::Enter => if let Some(i) = self.editing { self.activate_setting(i, input != Input::Left); },
             Input::Up => self.step(-1),
             Input::Down => self.step(1),
             Input::PageUp => self.step(-page),
@@ -357,9 +385,11 @@ impl App {
                 if self.editing.is_some() && x >= l.set.x {
                     if y >= l.set.y && row < l.set.count {
                         let i = l.set.first + row;
-                        self.editing = Some(i);
-                        // The left arrow goes back; the rest of the value goes forward.
-                        if x >= l.set.value_x { self.change(ITEMS[i], x > l.set.value_x + 1); }
+                        if self.modules.is_none() || i != ITEMS.len() {
+                            self.editing = Some(i);
+                            // The left arrow goes back; the rest of the value goes forward.
+                            if x >= l.set.value_x { self.activate_setting(i, x > l.set.value_x + 1); }
+                        }
                     }
                     return true;
                 }
@@ -448,7 +478,20 @@ impl App {
             Panel { x, y: 1, w: pw, h: panel_h, title: "RAM", value: format!("{:.1}%", self.shown_ram),
                 note: self.memory.map_or(self.tr("N/A", "N/D").into(), gib), level: self.shown_ram, ceiling: 100.0, colors: &th.ram }
                 .draw(c, &self.ram, plot(GRAPH_DELAY));
-            self.draw_table(c, now, panel_h + 1, monitor_w);
+            let mut table_y = panel_h + 1;
+            if let Some(views) = self.modules {
+                for kind in ModuleKind::ALL {
+                    let view = views[kind.index()];
+                    if view.status != ModuleStatus::Active || table_y + 3 >= h { continue; }
+                    let speed = |v:u64| if v>=1048576 { format!("{:.1} MiB/s",v as f64/1048576.0) } else { format!("{:.1} KiB/s",v as f64/1024.0) };
+                    let (name, first, second) = match kind { ModuleKind::Disk => (self.tr("DISK", "DISCO"),self.tr("Read", "Lectura"),self.tr("Write", "Escritura")), ModuleKind::Network => (self.tr("NETWORK", "RED"),self.tr("Down", "Bajada"),self.tr("Up", "Subida")) };
+                    let data = view.rate.map_or(self.tr("Waiting for data", "Esperando datos").into(),|(a,b)|format!("{first}: {}  {second}: {}",speed(a),speed(b)));
+                    c.fill(1, table_y, monitor_w-2, 1, th.panel);
+                    c.text(2, table_y, monitor_w-4, &format!("{name}  {data}"), th.accent);
+                    table_y+=1;
+                }
+            }
+            self.draw_table(c, now, table_y, monitor_w);
         } else { self.layout = Layout::default(); }
         if let Some(i) = self.editing { self.draw_settings(c, i, monitor_w, 1, settings_w, (width - 4) as f64 * 2.0 * dot); }
         let ascii = self.style() == Style::Ascii;
@@ -573,18 +616,20 @@ impl App {
         c.fill(x, y, w, lines + 1, th.panel);
         c.text(x + 2, y, w - 3, self.tr("SETTINGS", "AJUSTES"), th.accent);
         // The last line is for the note about the file, if there is room.
-        let room = if lines > ITEMS.len() { lines - 1 } else { lines };
-        let step = if room >= ITEMS.len() * 2 { 2 } else { 1 };
-        let count = ITEMS.len().min(room / step);
+        let total = self.settings_count();
+        let room = if lines > total { lines - 1 } else { lines };
+        let step = if self.modules.is_none() && room >= total * 2 { 2 } else { 1 };
+        let count = total.min(room / step);
         let first = (chosen + 1).saturating_sub(count);
         let value_x = x + w - FIELD - 1;
         self.layout.set = Rows { x, y: y + 1, value_x, step, first, count };
-        for (line, &item) in ITEMS.iter().enumerate().skip(first).take(count) {
+        for line in first..first+count {
             let y = y + 1 + (line - first) * step;
+            if self.modules.is_some() && line == ITEMS.len() { c.text(x + 2, y, w - 3, self.tr("MODULES", "MÓDULOS"), th.accent); continue; }
             let on = line == chosen;
             if on { c.fill(x, y, w, 1, th.selected); }
             let s = &self.settings;
-            let (label, value) = match item {
+            let (label, value) = if let Some(&item)=ITEMS.get(line) { match item {
                 Item::Lang => (self.tr("Language", "Idioma"), self.tr("English", "Español").to_string()),
                 Item::Colors => (self.tr("Colors", "Colores"), match s.colors {
                     Colors::Night => self.tr("Night", "Noche"), Colors::Amber => self.tr("Amber", "Ámbar"),
@@ -596,6 +641,25 @@ impl App {
                 Item::Smooth => (self.tr("Motion", "Fluidez"), if s.smooth { self.tr("Always 30 fps", "Siempre 30 fps") } else { self.tr("15 fps, 30 in use", "15 fps, 30 al usar") }.into()),
                 Item::Interval => (self.tr("Read processes", "Leer procesos"), format!("{} {} s", self.tr("every", "cada"), s.interval as f64 / 1000.0)),
                 Item::Gpu => (self.tr("Monitor GPU", "Monitorizar GPU"), if !s.gpu { self.tr("Off", "Desactivada") } else if self.card == Gpu::Missing { self.tr("Not available", "No disponible") } else { self.tr("On", "Activada") }.into()),
+                Item::Disk | Item::Network => unreachable!("module rows use their own state"),
+            }} else {
+                let kind = ModuleKind::ALL[line-ITEMS.len()-1];
+                let label = match kind { ModuleKind::Disk=>self.tr("Disk", "Disco"), ModuleKind::Network=>self.tr("Network", "Red") };
+                let status=self.modules.unwrap()[kind.index()].status;
+                let value=match status {
+                    ModuleStatus::NotReady => self.tr("Unavailable", "No disponible").into(),
+                    ModuleStatus::Available => self.tr("Download", "Descargar").into(),
+                    ModuleStatus::Downloading{received,total:Some(total)} if total>0 => {
+                        let pct=(received.saturating_mul(100)/total).min(100); let blocks=(pct*8/100) as usize;
+                        format!("[{}{}] {}%", "#".repeat(blocks), "-".repeat(8-blocks),pct)
+                    },
+                    ModuleStatus::Downloading{received,..}=>format!("{} KiB",received/1024),
+                    ModuleStatus::Installing=>self.tr("Verify / install", "Verif. / instalar").into(),
+                    ModuleStatus::Installed=>self.tr("Activate", "Activar").into(),
+                    ModuleStatus::Active=>self.tr("Deactivate", "Desactivar").into(),
+                    ModuleStatus::Invalid=>self.tr("Invalid file", "Archivo inválido").into(),
+                    ModuleStatus::Failed=>self.tr("Error / retry", "Error / reintentar").into(),
+                };(label,value)
             };
             c.text(x + 2, y, w - FIELD - 4, label, if on { th.text } else { th.muted });
             let pad = 18usize.saturating_sub(value.chars().count()) / 2;
@@ -793,6 +857,18 @@ mod tests {
             assert!(WINDOWS.ram[i].2 > WINDOWS.ram[i].1 && WINDOWS.ram[i].1 < WINDOWS.cpu[i].1);
             assert!(WINDOWS.gpu[i].2 > WINDOWS.gpu[i].0 && WINDOWS.gpu[i].0 > WINDOWS.gpu[i].1);
         }
+    }
+    #[test] fn modules_have_real_progress_and_separate_actions() {
+        let t=Instant::now(); let mut a=App::new(Settings::default(),true); let mut c=Canvas::new(120,30);
+        a.set_module_views([ModuleView::new(ModuleStatus::Available),ModuleView::new(ModuleStatus::Installed)]);
+        a.handle(Input::Char('s'),t); for _ in 0..7 { a.handle(Input::Down,t); }
+        assert_eq!(a.editing,Some(8)); a.handle(Input::Enter,t); assert_eq!(a.take_module_request(),Some(ModuleKind::Disk)); assert!(!a.settings.disk);
+        a.set_module_views([ModuleView::new(ModuleStatus::Downloading{received:60,total:Some(100)}),ModuleView::new(ModuleStatus::Installed)]);
+        a.draw(&mut c,t); assert!(screen(&c).contains("60%") && screen(&c).contains("MODULES"));
+        a.handle(Input::Enter,t); assert_eq!(a.take_module_request(),None);
+        a.handle(Input::Down,t); a.handle(Input::Enter,t); assert_eq!(a.take_module_request(),Some(ModuleKind::Network));
+        a.set_module_active(ModuleKind::Network,true); assert!(a.settings.network); assert_eq!(a.take_changes(),[Item::Network]);
+        let mut small=Canvas::new(MIN_WIDTH,MIN_HEIGHT); a.draw(&mut small,t); assert!(screen(&small).contains("Activate"));
     }
     #[test] fn language_changes_only_in_settings() {
         let t = Instant::now(); let mut a = App::new(Settings::default(), true);

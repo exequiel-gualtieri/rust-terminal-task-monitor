@@ -10,7 +10,8 @@ windows.rs ──> model.rs ──> tui.rs ──> console.rs ──> terminal
 | `src/windows.rs` | Windows calls that read processes, CPU and memory |
 | `src/gpu.rs` | Performance counters and memory of the graphics card |
 | `src/cpu_detail.rs` | Data of the CPU view: each logical processor, speed, caches. Only read while it is open |
-| `src/module_catalog.rs`, `src/catalog_refresh.rs` | Signed list of optional modules |
+| `src/module_api.rs` | What a module can say to the panel. No system calls |
+| `src/module_catalog.rs`, `src/catalog_refresh.rs` | Signed cards of the modules and their list |
 | `src/module_download.rs` | Download and checks of a module |
 | `src/module_host.rs` | Starts, reads and stops the modules |
 | `src/model.rs` | Turns accumulated times into percentages. No system calls |
@@ -20,6 +21,7 @@ windows.rs ──> model.rs ──> tui.rs ──> console.rs ──> terminal
 | `src/main.rs` | Options, sampling thread and frame loop |
 | `src/bin/taskmon-gui.rs` | Separate Win32 window that shares capture and model |
 | `tests/console.rs` | Drives the program in a real hidden console |
+| `examples/module.rs` | Template of a module, also used by the tests |
 | `examples/demo.rs` | Tour with made-up data; source of the GIF |
 | `examples/simulation/` | The made-up processes, shared by the demo and the website |
 | `modules-src/` | Git submodule with the code and catalog of the modules |
@@ -35,15 +37,20 @@ Another thread reads two Windows performance counters twice per second, about 2 
 
 It has its own thread because opening the counters can take a third of a second. Its graph runs about 0.7 s behind, so it also interpolates between two real readings. If the counters do not exist, the panel leaves the GPU out.
 
-## Optional modules
-Each module is a separate program that writes one line per second with its reading. The panel starts it without a window, without the user's environment variables, and stops it when it is turned off or on exit. A line that is too long or does not follow the format stops the module.
+## Modules
+The module knows taskmon; taskmon does not know any module. No name of a module appears in the program: it offers hooks (values, large graphs, a sortable column, facts on the existing graphs, icons, themes, settings and actions) and draws whatever arrives. [modules.md](modules.md) describes them.
 
-Nothing uses the network until the user asks for it in Settings. Then:
-1. The catalog of that module is downloaded from the modules repository. It is one line with the version and SHA-256, and an ECDSA P-256 signature. The public key is inside the program.
-2. If the signature is right, the file is downloaded over HTTPS from the releases of that repository. No other address is accepted.
-3. It is installed only if its SHA-256 matches. It is checked again before every start.
+Each module is a separate program that prints lines. The panel starts it without a window and without the user's environment variables, and stops it when it is turned off, paused or on exit. A line that is too long or breaks the format stops that module and no other.
 
-"Refresh module list" only reads which modules exist; it installs nothing. Modules have their own versions, so they can be updated without a new version of the program.
+Nothing uses the network until the user asks for the list in Settings. Then:
+1. The list of cards is read from the modules repository. It is only a hint of what to ask for.
+2. Each card is one line with identifier, version, SHA-256, names and descriptions, and an ECDSA P-256 signature. The public key is inside the program. A card with a wrong signature is left out, and the rest are still shown.
+3. On *Download*, the file comes over HTTPS from the releases of that repository. No other address is accepted.
+4. It is installed only if its SHA-256 is the one in the card. It is checked again before every start.
+
+An update is downloaded next to the installed file and replaces it only when it is complete and correct. It is offered only if its version is higher.
+
+`--local-modules` runs the modules of a folder without a signature. They are marked as local, are never installed and are not remembered.
 
 ## Animation and cost
 Numbers and bars approach their real value exponentially, based on elapsed time. CPU and RAM graphs store a reading every 250 ms and interpolate between two real ones, so they run about 0.3 s behind.

@@ -1,13 +1,12 @@
-**Less CPU, more to look at.** Download the `.zip`, extract it and open `taskmon.exe`. New since 0.4.0:
+**Modules are now truly independent.** Download the `.zip`, extract it and open `taskmon.exe`. New since 0.7.1:
 
-- **Search.** Press `F` and type part of a name or a PID. The list is filtered as you type; `Esc` brings everything back.
-- **Cheaper at rest.** Graphs and list are now drawn in separate frames, so the console repaints less. In the classic console it used about 20% less CPU than drawing them together, on the test PC.
-- **CPU view.** Click the CPU graph, or press `I`, to see every logical processor, the average speed, caches, threads and uptime.
-- **Optional modules.** Disk and network activity. You download them from Settings (`S`); each one is checked against a signed catalog before it runs. Nothing is downloaded unless you ask.
-- **Pause stops reading.** `Space` now also stops sampling.
-- **Settings rearranged**, with everything that can be monitored in one place.
+- **Any module, without a new version of the program.** Settings (`S`) shows whatever is in the list of modules, with its name and description. The program no longer knows any of them in advance.
+- **Modules can do more:** large graphs next to CPU, GPU and RAM, values with a small graph, facts on the existing graphs, a column to sort by, icons, color themes, their own settings, and actions that run only when you choose them.
+- **Icons module.** Icons for the panel and well-known programs, with Microsoft's Cascadia Mono NF font, in the classic console and in Windows Terminal. Only taskmon uses the font, and turning the module off removes it.
+- **It opens on any PC.** Up to 0.7.1 it needed the Visual C++ runtime, and without it the program did not open.
+- **Make your own.** [How to write a module](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/blob/main/docs/modules.md), and `--local-modules FOLDER` to try it.
 
-It opens in the terminal you prefer: Windows Terminal draws with the graphics card and needs less CPU; the classic console needs less memory. [All the measurements](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/blob/main/docs/benchmarks.md).
+If you had the disk or network module, choose *Available modules* and then *Reinstall*: the new versions are separate downloads.
 
 For 64-bit Windows 10 and 11. It has only been tried on Windows 11. The program is unsigned, so Windows may show a warning the first time. The `.sha256` file is the checksum of the `.zip`.
 

@@ -1,5 +1,6 @@
 #[cfg(windows)] mod gpu;
 #[cfg(windows)] mod cpu_detail;
+#[cfg(any(windows, test))] mod module_api;
 #[cfg(windows)] mod module_download;
 #[cfg(windows)] mod module_catalog;
 #[cfg(windows)] mod catalog_refresh;
@@ -22,7 +23,7 @@ fn run()->Result<(),String>{
     use std::{sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},thread,time::{Duration,Instant},io::{self,Write}};
     let mut args=std::env::args().skip(1);
     let mut limit=None;
-    let mut plain=false;let mut idle_fps=15u64;let mut whole=false;
+    let mut plain=false;let mut idle_fps=15u64;let mut whole=false;let mut local=None::<std::path::PathBuf>;
     // Options apply to this run only: they win over the file and are not saved.
     let (mut given,mut options)=(Vec::new(),Settings::default());
     while let Some(a)=args.next(){
@@ -36,10 +37,13 @@ fn run()->Result<(),String>{
             // Only to compare costs: sends graphs and list together, as up to 0.6.0.
             "--whole-frames"=>whole=true,
             "--idle-fps"=>{idle_fps=args.next().ok_or("Missing idle FPS")?.parse().map_err(|_|"Invalid idle FPS")?;if !(5..=30).contains(&idle_fps){return Err("Idle FPS: 5..30".into())}},
+            // Unsigned modules of a folder, to try them before publishing. Only for this run.
+            "--local-modules"=>{let folder=std::path::PathBuf::from(args.next().ok_or("Missing folder of local modules")?);
+                if !folder.is_dir(){return Err("The folder of local modules does not exist".into())}local=std::path::absolute(folder).ok();},
             "--ascii"=>{options.drawing=Drawing::Ascii;given.push(Item::Drawing);},
             "--smooth"=>{options.smooth=true;given.push(Item::Smooth);},
             "--lang"=>{options.lang=match args.next().as_deref(){Some("en")=>Lang::En,Some("es")=>Lang::Es,_=>return Err("--lang: use en or es".into())};given.push(Item::Lang);},
-            "--help"|"-h"=>{println!("taskmon [--ascii] [--lang en|es] [--smooth] [--plain | --once | --samples 1..300] [--interval-ms 500..5000]\nNo arguments: animated panel. Q, Esc or Ctrl+C to quit.\n--ascii: draw with ASCII characters only.\n--smooth: always 30 frames per second. Uses about twice the CPU.\n--lang: panel language. Change it in Settings (S).\n--plain: continuous text, no panel. Also used when the output is redirected.\n\nPress S in the panel for the settings. They are saved in taskmon.ini, next to the program;\nthese options win over that file and are not saved.\n\nCopyright (C) 2026 Exequiel Gualtieri. License AGPL-3.0-only. No warranty.");return Ok(())},
+            "--help"|"-h"=>{println!("taskmon [--ascii] [--lang en|es] [--smooth] [--plain | --once | --samples 1..300] [--interval-ms 500..5000] [--local-modules FOLDER]\nNo arguments: animated panel. Q, Esc or Ctrl+C to quit.\n--ascii: draw with ASCII characters only.\n--smooth: always 30 frames per second. Uses about twice the CPU.\n--lang: panel language. Change it in Settings (S).\n--local-modules: try unsigned modules of your own. Only use a folder you trust.\n--plain: continuous text, no panel. Also used when the output is redirected.\n\nPress S in the panel for the settings. They are saved in taskmon.ini, next to the program;\nthese options win over that file and are not saved.\n\nCopyright (C) 2026 Exequiel Gualtieri. License AGPL-3.0-only. No warranty.");return Ok(())},
             _=>return Err(format!("Unknown option: {}",model::clean_name(&a))),
         }
     }
@@ -92,13 +96,20 @@ fn run()->Result<(),String>{
         }
     });
 
-    if let (Some(screen),Some(store))=(&mut screen,&mut store){
-        let app=tui::App::new(start,screen.has_braille());
-        let result=panel(screen,app,&latest,&card,&worker,&live,store,idle_fps,whole);
+    if let (Some(view),Some(store))=(&mut screen,&mut store){
+        let app=tui::App::new(start,view.has_braille());
+        let reopen=panel(view,app,&latest,&card,&worker,&live,store,idle_fps,whole,local.as_deref());
         stop.store(true,Ordering::Release);worker.thread().unpark();
         store.save();
         let _=worker.join();
-        return result;
+        let reopen=reopen?;
+        if reopen{
+            // The settings are already saved, so the new window starts with the same modules.
+            screen=None; // gives the console back
+            let _=&screen;
+            return console::open_another().map_err(|e|format!("Could not open another window: {e}"));
+        }
+        return Ok(());
     }
     drop(screen);
     let mut output=io::BufWriter::new(io::stdout().lock());
@@ -127,15 +138,15 @@ struct Live{interval:std::sync::atomic::AtomicU64,gpu:std::sync::atomic::AtomicB
 
 /// taskmon.ini, next to the program. Apart from the modules the user downloads, it is the only file written.
 #[cfg(windows)]
-struct Store{path:Option<std::path::PathBuf>,settings:settings::Settings,pending:Option<std::time::Instant>,state:tui::Storage}
+struct Store{path:Option<std::path::PathBuf>,settings:settings::Settings,extras:settings::Extras,pending:Option<std::time::Instant>,state:tui::Storage}
 #[cfg(windows)]
 impl Store{
     /// Reads the file, or creates it with the default values.
     fn open()->Self{
         let path=std::env::current_exe().ok().map(|p|p.with_file_name("taskmon.ini"));
-        let mut store=Self{path,settings:settings::Settings::default(),pending:None,state:tui::Storage::Saved};
+        let mut store=Self{path,settings:settings::Settings::default(),extras:settings::Extras::default(),pending:None,state:tui::Storage::Saved};
         match store.path.as_ref().map(std::fs::read){
-            Some(Ok(bytes))=>store.settings=settings::Settings::parse(&String::from_utf8_lossy(&bytes)),
+            Some(Ok(bytes))=>{let text=String::from_utf8_lossy(&bytes);store.settings=settings::Settings::parse(&text);store.extras=settings::Extras::parse(&text);}
             Some(Err(e)) if e.kind()==std::io::ErrorKind::NotFound=>store.write(),
             // It exists but cannot be read: better not to write over it.
             _=>{store.path=None;store.state=tui::Storage::Failed;}
@@ -144,17 +155,18 @@ impl Store{
     }
     fn write(&mut self){
         self.pending=None;
-        let done=self.path.as_ref().is_some_and(|p|std::fs::write(p,self.settings.text()).is_ok());
+        let done=self.path.as_ref().is_some_and(|p|std::fs::write(p,self.settings.text(&self.extras)).is_ok());
         self.state=if done{tui::Storage::Saved}else{tui::Storage::Failed};
     }
     fn save(&mut self){if self.pending.is_some(){self.write();}}
 }
 
 /// Panel loop. The main cost is each repaint of the console, not its size:
+/// Returns true if a module needs the program to open again in a new window.
 /// 15 frames per second at rest and 30 while in use. Only what changes is written.
 /// At rest, graphs and list go in different frames, so the console repaints less.
 #[cfg(windows)]
-fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<Option<model::Snapshot>>,card:&std::sync::Mutex<Option<Option<model::GpuSample>>>,worker:&std::thread::JoinHandle<()>,live:&Live,store:&mut Store,idle_fps:u64,whole:bool)->Result<(),String>{
+fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<Option<model::Snapshot>>,card:&std::sync::Mutex<Option<Option<model::GpuSample>>>,worker:&std::thread::JoinHandle<()>,live:&Live,store:&mut Store,idle_fps:u64,whole:bool,local:Option<&std::path::Path>)->Result<bool,String>{
     use std::{sync::atomic::Ordering,time::{Duration,Instant}};
     const FAST:Duration=Duration::from_millis(33);
     let calm=Duration::from_secs_f64(1.0/idle_fps as f64);
@@ -163,12 +175,11 @@ fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<
     let (w,h)=screen.size();
     let mut canvas=tui::Canvas::new(w,h);
     let (mut events,mut text)=(Vec::new(),String::new());
-    let mut next=Instant::now();let mut next_size_check=next;let mut frame=0u64;
+    let mut next=Instant::now();let mut next_size_check=next;let mut next_font_check=next;let mut frame=0u64;
     let (mut ticks,mut next_graph)=(None,next);
-    let mut modules=module_host::Host::new(&app.settings);
+    let mut modules=module_host::Host::new(&store.extras,app.settings.lang,local);
+    app.theme.clone_from(&store.extras.theme);
     app.enable_cpu_detail();let mut cpu_detail=None::<cpu_detail::CpuDetailSampler>;let mut next_cpu_detail=Instant::now();
-    for kind in settings::ModuleKind::ALL { app.set_module_active(kind, modules.active(kind)); }
-    app.set_module_views(modules.views());
     loop{
         let now=Instant::now();
         if let Some(s)=latest.lock().ok().and_then(|mut slot|slot.take()){app.ingest(s,now);}
@@ -183,7 +194,7 @@ fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<
         app.stopped=worker.is_finished();
         let resized=screen.read(&mut events);
         if !events.is_empty(){last_input=Some(now);}
-        for e in events.drain(..){if !app.handle(e,now){return Ok(())}}
+        for e in events.drain(..){if !app.handle(e,now){return Ok(false)}}
         let paused=app.is_paused();
         if live.paused.swap(paused,Ordering::AcqRel)!=paused{
             worker.thread().unpark();ticks=None;
@@ -191,11 +202,14 @@ fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<
             if let Ok(mut s)=card.lock(){*s=None;}
             modules.set_paused(paused);
         }
-        if let Some(kind)=app.take_module_request(){if let Some(active)=modules.request(kind){app.set_module_active(kind,active)}}
-        if let Some(kind)=app.take_module_remove_request(){if let Some(active)=modules.remove(kind){app.set_module_active(kind,active)}}
-        if app.take_catalog_request(){modules.refresh_catalog();}
+        for request in app.take_requests(){
+            modules.request(request);
+            let (on,options)=(modules.on(),modules.options());
+            if (&on,&options)!=(&store.extras.on,&store.extras.options){(store.extras.on,store.extras.options)=(on,options);store.pending=Some(now);}
+        }
+        modules.set_lang(app.settings.lang);
         modules.poll(now);
-        for kind in settings::ModuleKind::ALL{app.set_module_active(kind,modules.active(kind));}
+        if modules.reopen(){return Ok(true)}
         if app.cpu_detail_open()&&!paused{
             if cpu_detail.is_none(){cpu_detail=Some(cpu_detail::CpuDetailSampler::new());next_cpu_detail=now;}
             if now>=next_cpu_detail{
@@ -204,10 +218,11 @@ fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<
                 next_cpu_detail=now+Duration::from_secs(1);
             }
         }else{cpu_detail=None;}
-        app.set_module_views(modules.views());app.set_catalog_view(modules.catalog_view());
+        if let Some(views)=modules.views(){app.set_modules(views,now);app.set_listing(modules.listing);}
         let changes=app.take_changes();
         if !changes.is_empty(){
             for item in changes{store.settings.copy(item,&app.settings);}
+            store.extras.theme.clone_from(&app.theme);
             store.pending=Some(now);
             if live.gpu.swap(app.settings.gpu,Ordering::AcqRel)!=app.settings.gpu {if let Ok(mut slot)=card.lock(){*slot=None;}}
             if live.interval.swap(app.settings.interval,Ordering::Relaxed)!=app.settings.interval{worker.thread().unpark();}
@@ -219,6 +234,7 @@ fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<
             let (w,h)=screen.size();next_size_check=now+Duration::from_millis(250);
             if (w,h)!=(canvas.width,canvas.height){canvas=tui::Canvas::new(w,h);screen.write("\x1b[0m\x1b[2J");}
         }
+        if now>=next_font_check{app.set_fine(screen.has_braille());next_font_check=now+Duration::from_secs(2);}
         app.draw(&mut canvas,now);
         let lively=app.settings.smooth||last_input.is_some_and(|t|t.elapsed()<ACTIVE);
         canvas.flush_part(&mut text,if whole||lively{tui::Part::All}else{app.part(frame,canvas.height)});

@@ -1,12 +1,14 @@
 //! Terminal panel: state, animation and drawing. Never touches Windows; it only produces ANSI text.
 use crate::model::{GpuSample, Snapshot};
-use crate::settings::{Colors, Drawing, Item, Lang, ModuleKind, Settings, GRAPH_TIMES, ITEMS};
+use crate::module_api::{Cells, Datum, Graph, Listing, Request, Status, View};
+use crate::settings::{Colors, Drawing, Item, Lang, Settings, GRAPH_TIMES, ITEMS};
 use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
 type Rgb = (u8, u8, u8);
+#[derive(Clone, Copy)]
 pub struct Theme {
     bg: Rgb, panel: Rgb, line: Rgb, text: Rgb, muted: Rgb, accent: Rgb, selected: Rgb, fresh: Rgb,
     cpu: [Rgb; 3], gpu: [Rgb; 3], ram: [Rgb; 3],
@@ -35,8 +37,15 @@ static WINDOWS: Theme = Theme {
     gpu: [(111, 70, 181), (157, 112, 225), (194, 151, 248)],
     ram: [(36, 74, 164), (53, 101, 204), (74, 126, 222)],
 };
-fn theme(colors: Colors) -> &'static Theme {
-    match colors { Colors::Night => &NIGHT, Colors::Amber => &AMBER, Colors::Light => &LIGHT, Colors::Contrast => &CONTRAST, Colors::Windows => &WINDOWS }
+fn theme(colors: Colors) -> Theme {
+    match colors { Colors::Night => NIGHT, Colors::Amber => AMBER, Colors::Light => LIGHT, Colors::Contrast => CONTRAST, Colors::Windows => WINDOWS }
+}
+const THEMES: [Colors; 5] = [Colors::Night, Colors::Amber, Colors::Light, Colors::Contrast, Colors::Windows];
+impl From<&crate::module_api::Colors> for Theme {
+    fn from(t: &crate::module_api::Colors) -> Self {
+        let [bg, panel, line, text, muted, accent, selected, fresh, c0, c1, c2, g0, g1, g2, r0, r1, r2] = t.colors;
+        Self { bg, panel, line, text, muted, accent, selected, fresh, cpu: [c0, c1, c2], gpu: [g0, g1, g2], ram: [r0, r1, r2] }
+    }
 }
 
 /// Graphs run slightly behind, so they always interpolate between two real samples.
@@ -47,7 +56,18 @@ pub const GRAPH_PERIOD: Duration = Duration::from_millis(250);
 const ZOOM: [f64; GRAPH_TIMES] = [0.0625, 0.125, 0.25, 0.5];
 const HISTORY: usize = 4096;
 const SCROLL_HOLD: Duration = Duration::from_millis(1500);
+/// Bits of a braille cell: each side, from the bottom up.
+const DOTS: [[u32; 4]; 2] = [[0x40, 0x04, 0x02, 0x01], [0x80, 0x20, 0x10, 0x08]];
 const SEARCH_MAX: usize = 24;
+/// Width of the small graph of a module when it only has one line.
+const SPARK: usize = 8;
+/// Levels kept for it: two per cell, enough for a box as wide as the window.
+const LEVELS: usize = 400;
+/// Narrowest large graph of a module, and how far behind it runs: they are usually read once per second.
+const MODULE_GRAPH: usize = 20;
+const MODULE_DELAY: f64 = 1.5;
+/// Narrowest box of a module.
+const BOX: usize = 30;
 const FRESH_SECS: f64 = 3.0;
 const SETTINGS_WIDTH: usize = 45;
 pub const MIN_WIDTH: usize = 56;
@@ -71,11 +91,11 @@ struct Cell { ch: char, fg: Rgb, bg: Rgb }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Part { All, Above(usize), Below(usize) }
 
-pub struct Canvas { pub width: usize, pub height: usize, theme: &'static Theme, cells: Vec<Cell>, sent: Vec<Cell> }
+pub struct Canvas { pub width: usize, pub height: usize, theme: Theme, cells: Vec<Cell>, sent: Vec<Cell> }
 impl Canvas {
     pub fn new(width: usize, height: usize) -> Self {
         let blank = Cell { ch: ' ', fg: NIGHT.text, bg: NIGHT.bg };
-        Self { width, height, theme: &NIGHT, cells: vec![blank; width * height], sent: Vec::new() }
+        Self { width, height, theme: NIGHT, cells: vec![blank; width * height], sent: Vec::new() }
     }
     fn clear(&mut self) { self.cells.fill(Cell { ch: ' ', fg: self.theme.text, bg: self.theme.bg }); }
     fn put(&mut self, x: usize, y: usize, ch: char, fg: Rgb, bg: Rgb) {
@@ -93,8 +113,8 @@ impl Canvas {
             if x + i < self.width && y < self.height {
                 let cell = &mut self.cells[y * self.width + x + i];
                 cell.fg = fg;
-                // Double-width characters would break the row.
-                cell.ch = if ch.is_control() || ch >= '\u{1100}' && !('\u{2000}'..'\u{2700}').contains(&ch) { '?' } else { ch };
+                // Double-width characters would break the row. Icon fonts use the private area, one cell each.
+                cell.ch = if ch.is_control() || ch >= '\u{1100}' && !matches!(ch, '\u{2000}'..='\u{26ff}' | '\u{e000}'..='\u{f8ff}') { '?' } else { ch };
             }
         }
     }
@@ -161,28 +181,20 @@ pub enum Input { Up, Down, PageUp, PageDown, Home, End, Left, Right, Enter, Dele
 enum Style { Fine, Blocks, Ascii }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Sort { Name, Pid, Cpu, Gpu, Ram }
+enum Sort { Name, Pid, Cpu, Gpu, Ram, Module }
 
 struct Row {
     pid: u32, name: String, cpu: Option<f64>, gpu: f64, ram: Option<u64>, readable: bool,
-    shown_cpu: f64, shown_gpu: f64, shown_ram: f64, born: Option<Instant>,
+    shown_cpu: f64, shown_gpu: f64, shown_ram: f64, born: Option<Instant>, icon: Option<char>,
 }
 
 /// What happens to the settings when they change.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Storage { None, Saved, Failed }
-/// Host-owned state. A web/demo panel can omit modules entirely.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ModuleStatus { Available, Downloading { received: u64, total: Option<u64> }, Installing, Installed, Active, Invalid, Failed }
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct ModuleView { pub status: ModuleStatus, pub rate: Option<(u64,u64)> }
-impl ModuleView { pub fn new(status: ModuleStatus) -> Self { Self { status, rate: None } } }
-
+/// Rows of the settings drawer. Modules are positions in `App::modules`: the panel knows none by name.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum DrawerRow { Setting(Item), Monitor(ModuleKind), Spacer, Header, Package(ModuleKind), CatalogInfo, NewModule(usize), Catalog }
-impl DrawerRow { fn selectable(self)->bool{!matches!(self,Self::Spacer|Self::Header|Self::CatalogInfo|Self::NewModule(_))} }
-#[derive(Clone,Debug,PartialEq,Eq)]
-pub enum CatalogView { Idle, Checking, Ready{verified:usize,updates:[bool;2],new_kinds:Vec<String>}, Failed }
+enum DrawerRow { Setting(Item), Spacer, Header, Module(usize), Update(usize), Option(usize, usize), Action(usize, usize), Note(usize), List }
+impl DrawerRow { fn selectable(self) -> bool { !matches!(self, Self::Spacer | Self::Header | Self::Note(_)) } }
 
 #[derive(Clone,Debug)]
 pub struct CpuDetailView {
@@ -193,7 +205,7 @@ pub struct CpuDetailView {
 }
 /// Position of each area in the last frame, to translate clicks.
 #[derive(Default, Clone, Copy)]
-struct Layout { list_y: usize, list_h: usize, pid_x: usize, cpu_x: usize, gpu_x: usize, ram_x: usize, list_w: usize, set: Rows, settings_toggle: Option<(usize, usize, usize)>, cpu_graph:Option<(usize,usize,usize,usize)> }
+struct Layout { list_y: usize, list_h: usize, pid_x: usize, cpu_x: usize, gpu_x: usize, ram_x: usize, extra_x: usize, list_w: usize, set: Rows, settings_toggle: Option<(usize, usize, usize)>, cpu_graph:Option<(usize,usize,usize,usize)> }
 /// Settings rows: `first` is the one at `y`, and each takes `step` lines. Values start at `value_x`.
 #[derive(Default, Clone, Copy)]
 struct Rows { x: usize, y: usize, value_x: usize, step: usize, first: usize, count: usize }
@@ -228,6 +240,10 @@ pub struct App {
     paused: Option<Instant>,
     graph_clock: Option<Instant>,
     pub settings: Settings,
+    /// Theme of a module, as "module.theme". While that module is not on, the one in `settings` is used.
+    pub theme: String,
+    /// Column that a module adds to the list.
+    column: Option<(String, Cells)>,
     /// Settings changed since the last call to `take_changes`.
     changes: Vec<Item>,
     pub storage: Storage,
@@ -238,10 +254,14 @@ pub struct App {
     pub stopped: bool,
     layout: Layout,
     last_tick: Option<Instant>,
-    modules: Option<[ModuleView; 2]>,
-    module_request: Option<ModuleKind>,
-    module_remove_request: Option<ModuleKind>,
-    catalog_view:CatalogView,catalog_request:bool,
+    /// None: this panel has no modules, as on the website.
+    modules: Option<Vec<View>>,
+    /// Last levels of each value of each module, for its small graph.
+    levels: HashMap<(String, usize), VecDeque<f64>>,
+    /// Same for its large graphs, with the scale of each one.
+    graphs: HashMap<(String, usize), (VecDeque<(Instant, f64)>, f64)>,
+    listing: Listing,
+    requests: Vec<Request>,
     cpu_detail_enabled:bool, cpu_detail_open:bool, cpu_detail:Option<CpuDetailView>, cpu_histories:Vec<VecDeque<(Instant,f64)>>, cpu_page:usize,
 }
 impl App {
@@ -251,7 +271,7 @@ impl App {
             target_cpu: 0.0, target_gpu: 0.0, target_ram: 0.0, shown_cpu: 0.0, shown_gpu: 0.0, shown_ram: 0.0, cpu_ceiling: 20.0, gpu_ceiling: 20.0, memory: None, sequence: 0, sample_ms: 0.0, partial: 0, truncated: false, incomplete: false,
             last_sample: None, sort: Sort::Cpu, descending: true, selected: None, top: 0, shown_top: 0.0,
             last_scroll: None, paused: None, graph_clock: None,
-            settings, changes: Vec::new(), storage: Storage::None, editing: None, fine, epoch: None, stopped: false, layout: Layout::default(), last_tick: None, modules: None, module_request: None, module_remove_request: None,catalog_view:CatalogView::Idle,catalog_request:false, cpu_detail_enabled:false,cpu_detail_open:false,cpu_detail:None,cpu_histories:Vec::new(),cpu_page:0 }
+            settings, theme: String::new(), column: None, changes: Vec::new(), storage: Storage::None, editing: None, fine, epoch: None, stopped: false, layout: Layout::default(), last_tick: None, modules: None, levels: HashMap::new(), graphs: HashMap::new(), listing: Listing::Idle, requests: Vec::new(), cpu_detail_enabled:false,cpu_detail_open:false,cpu_detail:None,cpu_histories:Vec::new(),cpu_page:0 }
     }
 
     pub fn ingest(&mut self, s: Snapshot, now: Instant) {
@@ -264,7 +284,8 @@ impl App {
             let (place, shown_cpu, shown_gpu, shown_ram, born) = old.remove(&(r.pid, r.name.clone()))
                 .unwrap_or((usize::MAX, 0.0, 0.0, 0.0, if first { None } else { Some(now) }));
             let gpu = gpu_of(&self.card, r.pid);
-            (place, Row { pid: r.pid, name: r.name, cpu: r.cpu, gpu, ram: r.ram, readable: r.cpu_readable, shown_cpu, shown_gpu, shown_ram, born })
+            let icon = self.process_icon(&r.name);
+            (place, Row { icon, pid: r.pid, name: r.name, cpu: r.cpu, gpu, ram: r.ram, readable: r.cpu_readable, shown_cpu, shown_gpu, shown_ram, born })
         }).collect();
         // While the list is scrolling, each process keeps its place.
         let hold = self.last_scroll.is_some_and(|t| now.saturating_duration_since(t) < SCROLL_HOLD);
@@ -315,18 +336,81 @@ impl App {
     }
     fn has_gpu(&self) -> bool { self.settings.gpu && self.card != Gpu::Missing }
     pub fn take_changes(&mut self) -> Vec<Item> { std::mem::take(&mut self.changes) }
-    pub fn set_module_views(&mut self, views: [ModuleView; 2]) {
-        if self.modules==Some(views){return}
-        let old=self.editing.and_then(|i|self.drawer_rows().get(i).copied());
-        self.modules=Some(views);
-        if let Some(old)=old{
-            let rows=self.drawer_rows();
-            self.editing=rows.iter().position(|row|*row==old).or_else(||match old{
-                DrawerRow::Monitor(k)|DrawerRow::Package(k)=>rows.iter().position(|r|matches!(r,DrawerRow::Monitor(v)|DrawerRow::Package(v) if *v==k)),
-                _=>None,
-            }).or(Some(0));
+    pub fn set_modules(&mut self, modules: Vec<View>, now: Instant) {
+        let chosen = self.editing.and_then(|i| self.drawer_rows().get(i).copied()).map(|row| (row, self.row_name(row)));
+        for m in &modules {
+            // Other modules may be the ones with news.
+            if self.modules().iter().any(|old| old.card.id == m.card.id && old.output.readings == m.output.readings) { continue; }
+            for (i, d) in m.output.data.iter().enumerate() {
+                let Some(level) = d.as_ref().and_then(|d| d.level) else { continue };
+                let history = self.levels.entry((m.card.id.clone(), i)).or_default();
+                history.push_back(level);
+                if history.len() > LEVELS { history.pop_front(); }
+            }
+            for (i, g) in m.output.graphs.iter().enumerate() {
+                let Some(g) = g else { continue };
+                push(&mut self.graphs.entry((m.card.id.clone(), i)).or_insert((VecDeque::new(), 20.0)).0, now, g.level);
+            }
+        }
+        self.levels.retain(|(id, i), _| modules.iter().any(|m| m.card.id == *id && m.status == Status::On && m.output.data.get(*i).is_some_and(Option::is_some)));
+        self.graphs.retain(|(id, i), _| modules.iter().any(|m| m.card.id == *id && m.status == Status::On && m.output.graphs.get(*i).is_some_and(Option::is_some)));
+        self.modules = Some(modules);
+        for i in 0..self.rows.len() { self.rows[i].icon = self.process_icon(&self.rows[i].name); }
+        let column = self.working().find_map(|m| m.output.column.clone());
+        self.column = column;
+        if self.column.is_none() && self.sort == Sort::Module { self.set_sort(Sort::Cpu); }
+        // The same row stays chosen even if others appear or go.
+        if let Some((row, name)) = chosen {
+            let rows = self.drawer_rows();
+            let same = |r: &DrawerRow| std::mem::discriminant(r) == std::mem::discriminant(&row) && self.row_name(*r) == name;
+            let module = |r: &DrawerRow| matches!(r, DrawerRow::Module(_)) && !name.0.is_empty() && self.row_name(*r).0 == name.0;
+            let place = rows.iter().position(same).or_else(|| rows.iter().position(module));
+            self.editing = Some(place.unwrap_or(self.editing.unwrap_or(0).min(rows.len() - 1)));
         }
     }
+    /// Module and action of a row, or which setting it is.
+    fn row_name(&self, row: DrawerRow) -> (String, String) {
+        let id = |i: usize| self.modules().get(i).map_or(String::new(), |m| m.card.id.clone());
+        match row {
+            DrawerRow::Setting(item) => (String::new(), format!("{item:?}")),
+            DrawerRow::Module(i) | DrawerRow::Update(i) | DrawerRow::Note(i) => (id(i), String::new()),
+            DrawerRow::Option(i, o) => (id(i), self.modules()[i].output.options.get(o).map_or(String::new(), |o| o.key.clone())),
+            DrawerRow::Action(i, a) => (id(i), self.modules()[i].output.actions.get(a).map_or(String::new(), |a| a.key.clone())),
+            DrawerRow::Spacer | DrawerRow::Header | DrawerRow::List => Default::default(),
+        }
+    }
+    fn modules(&self) -> &[View] { self.modules.as_deref().unwrap_or(&[]) }
+    fn working(&self) -> impl Iterator<Item = &View> { self.modules().iter().filter(|m| m.status == Status::On) }
+    /// Symbol that some module gives to a part of the panel. Without modules there are none.
+    fn icon(&self, key: &str) -> Option<char> {
+        if self.style() == Style::Ascii { return None; }
+        self.working().find_map(|m| m.output.icons.get(key).copied())
+    }
+    fn process_icon(&self, name: &str) -> Option<char> {
+        if self.working().all(|m| m.output.icons.is_empty()) { return None; }
+        self.icon(&format!("exe:{}", name.to_lowercase())).or_else(|| self.icon("process"))
+    }
+    fn with_icon(&self, key: &str, text: &str) -> String { self.icon(key).map_or(text.into(), |icon| format!("{icon} {text}")) }
+    /// "module.theme" to its colors, if that module is on.
+    fn module_theme(&self, name: &str) -> Option<&crate::module_api::Colors> {
+        let (id, key) = name.split_once('.')?;
+        self.working().find(|m| m.card.id == id)?.output.themes.iter().find(|t| t.key == key)
+    }
+    /// The themes of the program, and then those of the modules.
+    fn next_theme(&mut self, forward: bool) {
+        let extra: Vec<String> = self.working().flat_map(|m| m.output.themes.iter().map(|t| format!("{}.{}", m.card.id, t.key))).collect();
+        let count = THEMES.len() + extra.len();
+        let now = extra.iter().position(|t| *t == self.theme).map_or_else(|| THEMES.iter().position(|c| *c == self.settings.colors).unwrap_or(0), |i| THEMES.len() + i);
+        let next = (now + if forward { 1 } else { count - 1 }) % count;
+        if next < THEMES.len() { self.settings.colors = THEMES[next]; self.theme.clear(); } else { self.theme.clone_from(&extra[next - THEMES.len()]); }
+    }
+    /// Facts of the modules for one of the graphs of the program.
+    fn detail(&self, key: &str) -> String { self.working().filter_map(|m| m.output.details.get(key).cloned()).collect::<Vec<_>>().join(" | ") }
+    fn own(&self, texts: &[String; 2]) -> String { texts[usize::from(self.settings.lang == Lang::Es)].clone() }
+    /// The font of the terminal may change while running.
+    pub fn set_fine(&mut self, fine: bool) { self.fine = fine; }
+    pub fn set_listing(&mut self, listing: Listing) { self.listing = listing; }
+    pub fn take_requests(&mut self) -> Vec<Request> { std::mem::take(&mut self.requests) }
     pub fn enable_cpu_detail(&mut self){self.cpu_detail_enabled=true;}
     pub fn cpu_detail_open(&self)->bool{self.cpu_detail_enabled&&self.cpu_detail_open}
     pub fn is_paused(&self)->bool{self.paused.is_some()}
@@ -335,6 +419,7 @@ impl App {
             Some(since)=>{
                 let gap=now.saturating_duration_since(since);
                 for (t,_) in self.cpu.iter_mut().chain(self.gpu.iter_mut()).chain(self.ram.iter_mut()){*t+=gap;}
+                for (history,_) in self.graphs.values_mut(){for (t,_) in history{*t+=gap;}}
                 for history in &mut self.cpu_histories{for (t,_) in history{*t+=gap;}}
             }
             None=>self.paused=Some(now)
@@ -354,32 +439,18 @@ impl App {
         }
         self.cpu_detail=Some(detail);
     }
-    pub fn take_module_request(&mut self) -> Option<ModuleKind> { self.module_request.take() }
-    pub fn take_module_remove_request(&mut self) -> Option<ModuleKind> { self.module_remove_request.take() }
-    pub fn set_catalog_view(&mut self,view:CatalogView){
-        if view==self.catalog_view{return}
-        let selected=self.editing.and_then(|i|self.drawer_rows().get(i).copied());
-        self.catalog_view=view;
-        if let Some(selected)=selected{self.editing=self.drawer_rows().iter().position(|row|*row==selected).or(Some(0));}
-    }
-    pub fn take_catalog_request(&mut self)->bool{std::mem::take(&mut self.catalog_request)}
-
-    pub fn set_module_active(&mut self, kind: ModuleKind, active: bool) {
-        if self.settings.module_active(kind) != active { self.settings.set_module(kind, active); self.changed(kind.item()); }
-    }
-    fn drawer_rows(&self)->Vec<DrawerRow>{
-        let mut rows:Vec<_>=ITEMS.iter().copied().map(DrawerRow::Setting).collect();
-        if let Some(modules)=self.modules{
-            for kind in ModuleKind::ALL{
-                if matches!(modules[kind.index()].status,ModuleStatus::Installed|ModuleStatus::Active){rows.push(DrawerRow::Monitor(kind));}
+    fn drawer_rows(&self) -> Vec<DrawerRow> {
+        let mut rows: Vec<_> = ITEMS.iter().copied().map(DrawerRow::Setting).collect();
+        if let Some(modules) = &self.modules {
+            rows.extend([DrawerRow::Spacer, DrawerRow::Header]);
+            for (i, m) in modules.iter().enumerate() {
+                rows.push(DrawerRow::Module(i));
+                if m.update.is_some() && matches!(m.status, Status::On | Status::Off) { rows.push(DrawerRow::Update(i)); }
+                if m.status == Status::On { rows.extend((0..m.output.options.len()).map(|o| DrawerRow::Option(i, o))); }
+                if m.status == Status::On { rows.extend((0..m.output.actions.len()).map(|a| DrawerRow::Action(i, a))); }
+                if !m.output.note.is_empty() { rows.push(DrawerRow::Note(i)); }
             }
-            rows.push(DrawerRow::Spacer);rows.push(DrawerRow::Header);
-            for kind in ModuleKind::ALL{if !matches!(modules[kind.index()].status,ModuleStatus::Installed|ModuleStatus::Active){rows.push(DrawerRow::Package(kind));}}
-            if let CatalogView::Ready{new_kinds,..}=&self.catalog_view{
-                for i in 0..new_kinds.len().min(12){rows.push(DrawerRow::NewModule(i));}
-                rows.push(DrawerRow::CatalogInfo);
-            }
-            rows.push(DrawerRow::Catalog);
+            rows.push(DrawerRow::List);
         }
         rows
     }
@@ -390,22 +461,30 @@ impl App {
             else{(0..i).rev().find(|&j|rows[j].selectable()).unwrap_or(i)}
         });
     }
-    fn activate_setting(&mut self,i:usize,forward:bool){
-        match self.drawer_rows().get(i).copied(){
-            Some(DrawerRow::Setting(item))=>self.change(item,forward),
-            Some(DrawerRow::Monitor(kind))=>self.module_request=Some(kind),
-            Some(DrawerRow::Catalog)=>if self.catalog_view!=CatalogView::Checking{self.catalog_request=true},
-            Some(DrawerRow::Package(kind))=>if let Some(m)=self.modules{ match m[kind.index()].status{
-                ModuleStatus::Available|ModuleStatus::Failed=>self.module_request=Some(kind),
-                ModuleStatus::Invalid=>self.module_remove_request=Some(kind),_=>{}
-            }},
-            _=>{}
-        }
+    fn activate_setting(&mut self, i: usize, forward: bool) {
+        let id = |m: usize| self.modules()[m].card.id.clone();
+        let request = match self.drawer_rows().get(i).copied() {
+            Some(DrawerRow::Setting(item)) => return self.change(item, forward),
+            Some(DrawerRow::Module(m)) if !matches!(self.modules()[m].status, Status::Downloading { .. } | Status::Installing) => Request::Toggle(id(m)),
+            Some(DrawerRow::Update(m)) => Request::Update(id(m)),
+            Some(DrawerRow::Option(m, o)) => {
+                let (option, now) = (&self.modules()[m].output.options[o], self.modules()[m].chosen.get(o).copied().unwrap_or(0));
+                let count = option.values.len();
+                Request::Set(id(m), option.key.clone(), option.values[(now + if forward { 1 } else { count - 1 }) % count].0.clone())
+            }
+            Some(DrawerRow::Action(m, a)) => Request::Act(id(m), self.modules()[m].output.actions[a].key.clone()),
+            Some(DrawerRow::List) if self.listing != Listing::Checking => Request::List,
+            _ => return,
+        };
+        self.requests.push(request);
     }
-    fn remove_setting(&mut self,i:usize){
-        if let Some(DrawerRow::Monitor(kind)|DrawerRow::Package(kind))=self.drawer_rows().get(i).copied(){
-            if self.modules.is_some_and(|m|matches!(m[kind.index()].status,ModuleStatus::Installed|ModuleStatus::Active|ModuleStatus::Invalid|ModuleStatus::Failed)){self.module_remove_request=Some(kind);}
-        }
+    fn removable(&self, row: Option<&DrawerRow>) -> bool {
+        matches!(row, Some(DrawerRow::Module(m)) if !self.modules()[*m].local && matches!(self.modules()[*m].status, Status::On | Status::Off | Status::Invalid))
+    }
+    fn remove_setting(&mut self, i: usize) {
+        let rows = self.drawer_rows();
+        if !self.removable(rows.get(i)) { return; }
+        if let DrawerRow::Module(m) = rows[i] { self.requests.push(Request::Remove(self.modules()[m].card.id.clone())); }
     }
     fn changed(&mut self, item: Item) {
         if !self.changes.contains(&item) { self.changes.push(item); }
@@ -418,12 +497,17 @@ impl App {
             if self.sort == Sort::Gpu { self.set_sort(Sort::Cpu); }
         }
     }
-    fn change(&mut self, item: Item, forward: bool) { self.settings.step(item, forward); self.changed(item); }
+    fn change(&mut self, item: Item, forward: bool) {
+        if item == Item::Colors { self.next_theme(forward); } else { self.settings.step(item, forward); }
+        self.changed(item);
+    }
 
     fn tr(&self, en: &'static str, es: &'static str) -> &'static str { if self.settings.lang == Lang::En { en } else { es } }
 
     fn sort_rows(&mut self) {
         let (sort, descending) = (self.sort, self.descending);
+        let cells = self.column.as_ref().map(|c| &c.1);
+        let number = |pid: u32| cells.and_then(|c| c.get(&pid)).and_then(|c| c.number);
         self.rows.sort_by(|a, b| {
             let by = |x: Option<f64>, y: Option<f64>| match (x, y) {
                 (Some(x), Some(y)) => if descending { y.total_cmp(&x) } else { x.total_cmp(&y) },
@@ -437,6 +521,7 @@ impl App {
                 Sort::Cpu => by(a.cpu, b.cpu).then_with(|| b.ram.cmp(&a.ram)),
                 Sort::Gpu => plain(a.gpu.total_cmp(&b.gpu)).then_with(|| b.ram.cmp(&a.ram)),
                 Sort::Ram => by(a.ram.map(|v| v as f64), b.ram.map(|v| v as f64)),
+                Sort::Module => by(number(a.pid), number(b.pid)).then_with(|| b.ram.cmp(&a.ram)),
             }.then_with(|| a.pid.cmp(&b.pid))
         });
         self.put_matches_first();
@@ -479,7 +564,7 @@ impl App {
     }
     fn set_sort(&mut self, sort: Sort) {
         if self.sort == sort { self.descending = !self.descending; }
-        else { self.sort = sort; self.descending = matches!(sort, Sort::Cpu | Sort::Gpu | Sort::Ram); }
+        else { self.sort = sort; self.descending = matches!(sort, Sort::Cpu | Sort::Gpu | Sort::Ram | Sort::Module); }
         self.last_scroll = None;
         self.top = 0;
         self.sort_rows();
@@ -550,6 +635,7 @@ impl App {
             Input::Char('p' | 'P') => self.set_sort(Sort::Pid),
             Input::Char('n' | 'N') => self.set_sort(Sort::Name),
             Input::Char('g' | 'G') => if self.has_gpu() { self.set_sort(Sort::Gpu) },
+            Input::Char('e' | 'E') => if self.column.is_some() { self.set_sort(Sort::Module) },
             Input::Char('v' | 'V') => self.change(Item::Gpu, true),
             Input::Char('a' | 'A') => { self.settings.drawing = if self.style() == Style::Ascii { Drawing::Auto } else { Drawing::Ascii }; self.changed(Item::Drawing); }
             Input::Char('d' | 'D') => { self.settings.drawing = if self.style() == Style::Fine { Drawing::Blocks } else { Drawing::Braille }; self.changed(Item::Drawing); }
@@ -569,8 +655,8 @@ impl App {
                         let i = l.set.first + row;
                         if self.drawer_rows().get(i).is_some_and(|r|r.selectable()){
                             self.editing=Some(i);
-                            if matches!(self.drawer_rows().get(i),Some(DrawerRow::Catalog)) || x>=l.set.value_x {
-                                if matches!(self.drawer_rows().get(i),Some(DrawerRow::Monitor(_)))&&(l.set.value_x+15..l.set.value_x+23).contains(&x) {self.remove_setting(i);}
+                            if matches!(self.drawer_rows().get(i),Some(DrawerRow::List)) || x>=l.set.value_x {
+                                if self.removable(self.drawer_rows().get(i))&&(l.set.value_x+15..l.set.value_x+23).contains(&x) {self.remove_setting(i);}
                                 else{self.activate_setting(i,x>l.set.value_x+1);}
                             }
                         }
@@ -580,7 +666,7 @@ impl App {
                 if self.editing.is_none()&&self.cpu_detail_enabled&&l.cpu_graph.is_some_and(|(gx,gy,gw,gh)|(gx..gx+gw).contains(&x)&&(gy..gy+gh).contains(&y)){self.toggle_cpu_detail();return true}
                 if l.list_h == 0 || x >= l.list_w { return true; }
                 if y + 1 == l.list_y {
-                    self.set_sort(if x < l.pid_x { Sort::Name } else if x < l.cpu_x { Sort::Pid } else if x < l.gpu_x { Sort::Cpu } else if x < l.ram_x { Sort::Gpu } else { Sort::Ram });
+                    self.set_sort(if x < l.pid_x { Sort::Name } else if x < l.cpu_x { Sort::Pid } else if x < l.gpu_x { Sort::Cpu } else if x < l.ram_x { Sort::Gpu } else if x < l.extra_x { Sort::Ram } else { Sort::Module });
                 } else if (l.list_y..l.list_y + l.list_h).contains(&y) {
                     self.select(self.shown_top.round() as usize + y - l.list_y);
                 }
@@ -620,7 +706,7 @@ impl App {
 
     pub fn draw(&mut self, c: &mut Canvas, now: Instant) {
         self.tick(now);
-        c.theme = theme(self.settings.colors);
+        c.theme = self.module_theme(&self.theme).map_or_else(|| theme(self.settings.colors), Theme::from);
         let th = c.theme;
         c.clear();
         let (w, h) = (c.width, c.height);
@@ -633,11 +719,16 @@ impl App {
         self.draw_title(c, now);
         let panel_h = panel_height(h);
         let has_gpu = self.has_gpu();
-        let panels = if has_gpu { 3 } else { 2 };
+        let own = if has_gpu { 3 } else { 2 };
         // Reserve the entire right-hand column, not just the process table.
         let settings_w = if self.editing.is_none() { 0 } else if w >= MIN_WIDTH + SETTINGS_WIDTH { SETTINGS_WIDTH } else { w };
         let monitor_w = w - settings_w;
         let graph_w = if monitor_w == 0 { w } else { monitor_w };
+        // Graphs of the modules go after the ones of the program, while there is room. The rest become a line in a box.
+        let wanted: Vec<((String, usize), Graph)> = self.working().flat_map(|m| m.output.graphs.iter().enumerate().filter_map(|(i, g)| Some(((m.card.id.clone(), i), g.clone()?)))).collect();
+        let room = (graph_w - 1) / (MODULE_GRAPH + 1);
+        let (extra, rest) = wanted.split_at(wanted.len().min(room.saturating_sub(own)));
+        let panels = own + extra.len();
         let width = (graph_w - 1 - panels) / panels;
         // Graphs advance at half the pace of the bars: less traffic, no visible difference.
         if self.graph_clock.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(60)) { self.graph_clock = Some(now); }
@@ -656,36 +747,68 @@ impl App {
         };
         ceiling(&mut self.cpu_ceiling, &self.cpu, GRAPH_DELAY);
         if has_gpu { ceiling(&mut self.gpu_ceiling, &self.gpu, self.gpu_delay); }
+        for (history, top) in self.graphs.values_mut() { ceiling(top, history, MODULE_DELAY); }
         let gib = |(used, total): (u64, u64)| format!("{:.1} {} {:.1} GiB", used as f64 / 1073741824.0, self.tr("of", "de"), total as f64 / 1073741824.0);
         // The last panel takes the columns left over.
         let place = |i: usize| { let x = 1 + i * (width + 1); (x, if i + 1 == panels { graph_w - 1 - x } else { width }) };
         if monitor_w > 0 {
             let (x, pw) = place(0);
-            Panel { x, y: 1, w: pw, h: panel_h, title: "CPU", value: format!("{:.1}%", self.shown_cpu),
+            Panel { x, y: 1, w: pw, h: panel_h, title: &self.with_icon("cpu", "CPU"), value: format!("{:.1}%", self.shown_cpu),
                 note: format!("0-{:.0}% | {:.0} s", self.cpu_ceiling, (pw - 4) as f64 * 2.0 * dot), level: self.shown_cpu, ceiling: self.cpu_ceiling, colors: &th.cpu }
                 .draw(c, &self.cpu, plot(GRAPH_DELAY));
             if has_gpu {
                 let (x, pw) = place(1);
                 let memory = if let Gpu::Ready(s) = &self.card { s.memory } else { None };
-                Panel { x, y: 1, w: pw, h: panel_h, title: "GPU", value: if self.gpu.is_empty() { "...".into() } else { format!("{:.1}%", self.shown_gpu) },
+                Panel { x, y: 1, w: pw, h: panel_h, title: &self.with_icon("gpu", "GPU"), value: if self.gpu.is_empty() { "...".into() } else { format!("{:.1}%", self.shown_gpu) },
                     note: memory.map_or(String::new(), gib), level: self.shown_gpu, ceiling: self.gpu_ceiling, colors: &th.gpu }
                     .draw(c, &self.gpu, plot(self.gpu_delay));
             }
-            let (x, pw) = place(panels - 1);
-            Panel { x, y: 1, w: pw, h: panel_h, title: "RAM", value: format!("{:.1}%", self.shown_ram),
+            let (x, pw) = place(own - 1);
+            Panel { x, y: 1, w: pw, h: panel_h, title: &self.with_icon("ram", "RAM"), value: format!("{:.1}%", self.shown_ram),
                 note: self.memory.map_or(self.tr("N/A", "N/D").into(), gib), level: self.shown_ram, ceiling: 100.0, colors: &th.ram }
                 .draw(c, &self.ram, plot(GRAPH_DELAY));
+            for (i, (key, g)) in extra.iter().enumerate() {
+                let (x, pw) = place(own + i);
+                let Some((history, top)) = self.graphs.get(key) else { continue };
+                // Between two readings, like the rest: the bar and the graph move without jumps.
+                let level = clock.checked_sub(Duration::from_secs_f64(MODULE_DELAY)).and_then(|t| value_at(history, t)).unwrap_or(g.level);
+                let color = g.color.unwrap_or(th.accent);
+                Panel { x, y: 1, w: pw, h: panel_h, title: &self.with_icon(&format!("module:{}", key.0), &g.title), value: g.value.clone(), note: g.note.clone(), level, ceiling: *top,
+                    colors: &[mix(th.panel, color, 0.6), color, mix(color, th.text, 0.45)] }.draw(c, history, plot(MODULE_DELAY));
+            }
+            for (i, key) in ["cpu", "gpu", "ram"].into_iter().filter(|k| *k != "gpu" || has_gpu).enumerate() {
+                let (x, pw) = place(i);
+                let text = self.detail(key);
+                let need = text.chars().count() + 2;
+                // On the border: it never covers what the program shows.
+                if need > 2 && need + 4 <= pw { c.text_right(x + pw - 2, panel_h, need, &format!(" {text} "), th.text); }
+            }
             let mut table_y = panel_h + 1;
-            if let Some(views) = self.modules {
-                for kind in ModuleKind::ALL {
-                    let view = views[kind.index()];
-                    if view.status != ModuleStatus::Active || table_y + 3 >= h { continue; }
-                    let speed = |v:u64| if v>=1048576 { format!("{:.1} MiB/s",v as f64/1048576.0) } else { format!("{:.1} KiB/s",v as f64/1024.0) };
-                    let (name, first, second) = match kind { ModuleKind::Disk => (self.tr("DISK", "DISCO"),self.tr("Read", "Lectura"),self.tr("Write", "Escritura")), ModuleKind::Network => (self.tr("NETWORK", "RED"),self.tr("Down", "Bajada"),self.tr("Up", "Subida")) };
-                    let data = view.rate.map_or(self.tr("Waiting for data", "Esperando datos").into(),|(a,b)|format!("{first}: {}  {second}: {}",speed(a),speed(b)));
-                    c.fill(1, table_y, monitor_w-2, 1, th.panel);
-                    c.text(2, table_y, monitor_w-4, &format!("{name}  {data}"), th.accent);
-                    table_y+=1;
+            // A graph without room is shown as one more value of its module.
+            let mut modules: Vec<View> = self.working().cloned().collect();
+            for ((id, _), g) in rest {
+                if let Some(m) = modules.iter_mut().find(|m| m.card.id == *id) { m.output.data.push(Some(Datum { label: g.title.clone(), value: g.value.clone(), level: None })); }
+            }
+            let measuring: Vec<_> = modules.iter().filter(|m| m.output.data.iter().any(Option::is_some)).collect();
+            // Boxes side by side, as many as fit. If the list would be left with few lines, one line per module.
+            let across = ((monitor_w - 1) / (BOX + 1)).clamp(1, measuring.len().max(1));
+            let tall = |row: &[&View]| 2 + row.iter().map(|m| m.output.data.iter().flatten().count()).max().unwrap_or(0);
+            let boxes: usize = measuring.chunks(across).map(tall).sum();
+            if monitor_w > BOX + 1 && table_y + boxes + 11 <= h {
+                for row in measuring.chunks(across) {
+                    let width = (monitor_w - 1 - row.len()) / row.len();
+                    for (i, m) in row.iter().enumerate() {
+                        let x = 1 + i * (width + 1);
+                        let last = i + 1 == row.len();
+                        self.draw_box(c, m, (x, table_y), (if last { monitor_w - 1 - x } else { width }, tall(row)));
+                    }
+                    table_y += tall(row);
+                }
+            } else {
+                for m in measuring {
+                    if table_y + 3 >= h { break; }
+                    self.draw_module(c, m, table_y, monitor_w);
+                    table_y += 1;
                 }
             }
             self.draw_table(c, now, table_y, monitor_w);
@@ -695,7 +818,7 @@ impl App {
         let ascii = self.style() == Style::Ascii;
         let arrows = if ascii { self.tr("Arrows", "Flechas") } else { "↑↓" };
         let keys = if self.editing.is_some() {
-            vec![("S", self.tr("close", "cerrar")), (arrows, if ascii { self.tr("choose and change", "elegir y cambiar") } else { self.tr("choose", "elegir") }),("X/Del",if self.modules.is_some(){self.tr("remove","quitar")}else{""}), ("←→", if ascii { "" } else { self.tr("change", "cambiar") }),
+            vec![("S", self.tr("close", "cerrar")), (arrows, if ascii { self.tr("choose and change", "elegir y cambiar") } else { self.tr("choose", "elegir") }),("X/Del",if !self.modules().is_empty(){self.tr("remove","quitar")}else{""}), ("←→", if ascii { "" } else { self.tr("change", "cambiar") }),
                 ("Q", self.tr("quit", "salir"))]
         } else if self.typing {
             let found = if self.query.is_empty() { self.tr("name or PID", "nombre o PID").to_string() } else { format!("{} {} {}", self.matches, self.tr("of", "de"), self.rows.len()) };
@@ -709,7 +832,7 @@ impl App {
             Vec::new()
         } else {
             vec![("S", self.tr("settings", "ajustes")), ("V", if self.settings.gpu { self.tr("simple view", "vista simple") } else { self.tr("full view", "vista completa") }),
-                ("F", if self.query.is_empty() { self.tr("search", "buscar") } else { &self.query }), ("Esc", if self.query.is_empty() { "" } else { self.tr("whole list", "lista completa") }), (arrows, self.tr("move", "mover")), ("C", "CPU"), ("G", if has_gpu { "GPU" } else { "" }), ("M", "RAM"),
+                ("F", if self.query.is_empty() { self.tr("search", "buscar") } else { &self.query }), ("Esc", if self.query.is_empty() { "" } else { self.tr("whole list", "lista completa") }), (arrows, self.tr("move", "mover")), ("C", "CPU"), ("G", if has_gpu { "GPU" } else { "" }), ("M", "RAM"), ("E", self.column.as_ref().map_or("", |c| &c.0)),
             ("P", "PID"), ("N", self.tr("name", "nombre")), ("Q", self.tr("quit", "salir")), ("D", self.tr("detail", "detalle")),
             ("I", if self.cpu_detail_enabled {self.tr("CPU view","vista CPU")}else{""}), ("+/-", self.tr("time", "tiempo")), (self.tr("Space", "Espacio"), self.tr("pause", "pausa")), ("A", "ASCII")]
         };
@@ -797,18 +920,89 @@ impl App {
         c.text_right(w - 3, 0, w.saturating_sub(32), &label, color);
     }
 
+    /// One line with what a module measures, drawn like the rest of the panel.
+    fn draw_module(&self, c: &mut Canvas, m: &View, y: usize, w: usize) {
+        let th = c.theme;
+        c.fill(1, y, w - 2, 1, th.panel);
+        let name = self.with_icon(&format!("module:{}", m.card.id), &self.own(&m.card.name).to_uppercase());
+        c.text(2, y, w - 4, &name, th.accent);
+        let mut x = 4 + name.chars().count();
+        for (i, Datum { label, value, level }) in m.output.data.iter().enumerate().filter_map(|(i, d)| Some((i, d.as_ref()?))) {
+            // A fixed place for the value, so the rest does not move when it changes length.
+            let field = value.chars().count().max(10);
+            let need = label.chars().count() + 1 + field + if level.is_some() { SPARK + 2 } else { 0 };
+            if x + need > w - 2 { break; }
+            c.text(x, y, w, label, th.muted);
+            x += label.chars().count() + 1;
+            c.text(x, y, field, value, th.text);
+            x += field;
+            if let Some(level) = *level {
+                self.draw_level(c, (m.card.id.clone(), i), level, x + 1, y, SPARK);
+                x += SPARK + 2;
+            }
+            x += 1;
+        }
+    }
+    /// The same in a box, with one line per value and its graph up to the edge.
+    fn draw_box(&self, c: &mut Canvas, m: &View, (x, y): (usize, usize), (w, h): (usize, usize)) {
+        let th = c.theme;
+        frame(c, (x, y), (w, h), self.style() == Style::Ascii);
+        c.text(x + 2, y, w - 4, &format!(" {} ", self.with_icon(&format!("module:{}", m.card.id), &self.own(&m.card.name).to_uppercase())), th.accent);
+        let data = || m.output.data.iter().enumerate().filter_map(|(i, d)| Some((i, d.as_ref()?)));
+        let names = data().map(|(_, d)| d.label.chars().count()).max().unwrap_or(0);
+        let values = data().map(|(_, d)| d.value.chars().count()).max().unwrap_or(0).max(10);
+        for (line, (i, Datum { label, value, level })) in data().enumerate() {
+            let y = y + 1 + line;
+            c.text(x + 2, y, w - 4, label, th.muted);
+            let at = x + 3 + names;
+            c.text(at, y, (x + w - 2).saturating_sub(at), value, th.text);
+            let at = at + values + 1;
+            if let Some(level) = level.filter(|_| at + 4 <= x + w - 2) { self.draw_level(c, (m.card.id.clone(), i), level, at, y, x + w - 2 - at); }
+        }
+    }
+    fn draw_level(&self, c: &mut Canvas, key: (String, usize), level: f64, x: usize, y: usize, w: usize) {
+        let th = c.theme;
+        if self.style() == Style::Fine { self.draw_spark(c, key, x, y, w); }
+        else { draw_bar(c, x, y, w, level / 100.0, |t| ramp(&th.gpu, t), th.panel, self.style() == Style::Ascii); }
+    }
+    fn draw_spark(&self, c: &mut Canvas, key: (String, usize), x: usize, y: usize, w: usize) {
+        let th = c.theme;
+        let Some(history) = self.levels.get(&key) else { return };
+        // The newest level is on the right.
+        for cell in 0..w {
+            let level = |side: usize| (history.len() + cell * 2 + side).checked_sub(w * 2).and_then(|i| history.get(i)).copied();
+            let mut bits = 0;
+            for side in 0..2 {
+                let Some(v) = level(side) else { continue };
+                for bit in &DOTS[side][..((v / 25.0).ceil() as usize).clamp(1, 4)] { bits |= bit; }
+            }
+            let ch = char::from_u32(0x2800 + bits).unwrap_or(' ');
+            c.put(x + cell, y, ch, ramp(&th.gpu, level(1).or(level(0)).unwrap_or(0.0) / 100.0), th.panel);
+        }
+    }
+
     fn draw_table(&mut self, c: &mut Canvas, now: Instant, y: usize, w: usize) {
         let th = c.theme;
         let ascii = self.style() == Style::Ascii;
         let list_h = c.height - y - 2;
         // Bars take what is left after the name and numbers.
         let has_gpu = self.has_gpu();
-        let bar = if has_gpu { (w.saturating_sub(62) / 4).min(22) } else { (w.saturating_sub(58) / 3).min(26) };
-        let ram_x = w - 2 - (bar + 11);
+        // The column of a module goes last, if there is room, with a bar when it has numbers.
+        let column = self.column.take();
+        let base = if has_gpu { 62 } else { 58 };
+        let extra = column.as_ref().filter(|_| w >= base + 13);
+        let bars = extra.is_some_and(|c| c.1.values().any(|v| v.number.is_some()));
+        let free = w.saturating_sub(base + if extra.is_some() { 11 } else { 0 });
+        let bar = (free / (if has_gpu { 4 } else { 3 } + usize::from(bars))).min(if has_gpu { 22 } else { 26 });
+        let right = w - 2;
+        let extra_x = if extra.is_some() { right - (if bars { bar } else { 0 } + 11) } else { right };
+        let ram_right = if extra.is_some() { extra_x - 1 } else { right };
+        let ram_x = extra_x - (bar + 11);
         let gpu_x = if has_gpu { ram_x - (bar + 9) } else { ram_x };
         let cpu_x = gpu_x - (bar + 9);
         let pid_x = cpu_x - 8;
-        self.layout = Layout { list_y: y + 1, list_h, pid_x, cpu_x, gpu_x, ram_x, list_w: w, set: Rows::default(), settings_toggle: None, cpu_graph:None };
+        let icons = self.icon("process").is_some() || self.rows.iter().any(|r| r.icon.is_some());
+        self.layout = Layout { list_y: y + 1, list_h, pid_x, cpu_x, gpu_x, ram_x, extra_x: if extra.is_some() { extra_x } else { w }, list_w: w, set: Rows::default(), settings_toggle: None, cpu_graph:None };
         c.fill(1, y, w - 2, 1, th.panel);
         let arrow = match (ascii, self.descending) { (true, true) => "v", (true, false) => "^", (false, true) => "▼", (false, false) => "▲" };
         let title = |sort: Sort, name: &str| if self.sort == sort { (format!("{name} {arrow}"), th.accent) } else { (name.to_string(), th.muted) };
@@ -816,8 +1010,9 @@ impl App {
         let count = format!("{} ({some}{}{})", self.tr("PROCESS", "PROCESO"), self.rows.len(), if self.truncated { "+" } else { "" });
         let (s, color) = title(Sort::Name, &count);
         c.text(2, y, pid_x - 3, &s, color);
-        for (sort, name, right) in [(Sort::Pid, "PID", cpu_x - 1), (Sort::Cpu, "CPU", gpu_x - 1), (Sort::Gpu, "GPU", ram_x - 1), (Sort::Ram, "RAM MiB", w - 2)] {
-            if sort == Sort::Gpu && !has_gpu { continue; }
+        let extra_name = extra.map_or("", |c| c.0.as_str());
+        for (sort, name, right) in [(Sort::Pid, "PID", cpu_x - 1), (Sort::Cpu, "CPU", gpu_x - 1), (Sort::Gpu, "GPU", ram_x - 1), (Sort::Ram, "RAM MiB", ram_right), (Sort::Module, extra_name, right)] {
+            if sort == Sort::Gpu && !has_gpu || sort == Sort::Module && extra.is_none() { continue; }
             let (s, color) = title(sort, name);
             c.text_right(right, y, 12, &s, color);
         }
@@ -825,6 +1020,8 @@ impl App {
         let max_ram = list.iter().map(|r| r.shown_ram).fold(1.0, f64::max);
         let max_cpu = list.iter().map(|r| r.shown_cpu).fold(5.0, f64::max);
         let max_gpu = list.iter().map(|r| r.shown_gpu).fold(5.0, f64::max);
+        let number = |pid: u32| extra.and_then(|c| c.1.get(&pid)).and_then(|v| v.number);
+        let max_extra = list.iter().filter_map(|r| number(r.pid)).fold(f64::MIN_POSITIVE, f64::max);
         let selected = self.selected_index();
         let missing = self.tr("N/A", "N/D");
         let first = self.shown_top.round() as usize;
@@ -833,7 +1030,13 @@ impl App {
             let bg = if selected == Some(i) { th.selected } else if i % 2 == 0 { th.bg } else { mix(th.bg, th.panel, 0.6) };
             c.fill(1, y, w - 2, 1, bg);
             let age = r.born.map_or(FRESH_SECS, |t| now.saturating_duration_since(t).as_secs_f64());
-            c.text(2, y, pid_x - 3, &r.name, mix(th.fresh, th.text, age / FRESH_SECS));
+            let name_x = if icons { 4 } else { 2 };
+            if let Some(icon) = r.icon { c.put(2, y, icon, th.accent, bg); }
+            c.text(name_x, y, pid_x - 1 - name_x, &r.name, mix(th.fresh, th.text, age / FRESH_SECS));
+            if let Some(cell) = extra.and_then(|c| c.1.get(&r.pid)) {
+                if let Some(n) = cell.number { draw_bar(c, extra_x, y, bar, n / max_extra, |_| th.accent, bg, ascii); }
+                c.text_right(right, y, 9, &cell.text, if cell.number == Some(0.0) { th.muted } else { th.text });
+            }
             c.text_right(cpu_x - 1, y, 7, &r.pid.to_string(), th.muted);
             let heat = ramp(&th.cpu, r.shown_cpu / 50.0);
             match r.cpu {
@@ -853,9 +1056,9 @@ impl App {
             match r.ram {
                 Some(_) => {
                     draw_bar(c, ram_x, y, bar, r.shown_ram / max_ram, |t| ramp(&th.ram, t * 0.8), bg, ascii);
-                    c.text_right(w - 2, y, 9, &format!("{:.1}", r.shown_ram / 1048576.0), th.text);
+                    c.text_right(ram_right, y, 9, &format!("{:.1}", r.shown_ram / 1048576.0), th.text);
                 }
-                None => c.text_right(w - 2, y, 9, missing, th.muted),
+                None => c.text_right(ram_right, y, 9, missing, th.muted),
             }
         }
         if self.matches > list_h && list_h > 0 {
@@ -872,6 +1075,7 @@ impl App {
         } else if self.matches == 0 {
             c.text(2, y + 1, w, self.tr("No process matches. Esc shows them all.", "Ningún proceso coincide. Esc los muestra todos."), th.muted);
         }
+        self.column = column;
     }
 }
 
@@ -899,36 +1103,30 @@ impl App {
             if rows[line]==DrawerRow::Header { c.text(x + 2, y, w - 3, self.tr("MODULES", "MÓDULOS"), th.accent); continue; }
             let on = line == chosen;
             if on { c.fill(x, y, w, 1, th.selected); }
-            match rows[line]{
-                DrawerRow::Catalog=>{
-                    let value=match self.catalog_view{
-                        CatalogView::Idle=>self.tr("Check","Consultar"),
-                        CatalogView::Checking=>self.tr("Checking...","Consultando"),
-                        CatalogView::Ready{..}=>self.tr("Refresh","Consultar"),
-                        CatalogView::Failed=>self.tr("Retry","Reintentar")
-                    };
-                    c.text(x+2,y,w.saturating_sub(14),self.tr("Refresh module list","Actualizar lista de módulos"),if on{th.text}else{th.muted});
-                    c.text_right(x+w-2,y,12,value,th.accent);continue
+            match rows[line] {
+                DrawerRow::List => {
+                    let value = match self.listing {
+                        Listing::Idle => self.tr("Get list", "Ver lista"), Listing::Checking => self.tr("Checking...", "Consultando"),
+                        Listing::Ready { .. } => self.tr("Refresh", "Actualizar"), Listing::Failed => self.tr("Retry", "Reintentar") };
+                    c.text(x + 2, y, w.saturating_sub(15), self.tr("Available modules", "Módulos disponibles"), if on { th.text } else { th.muted });
+                    c.text_right(x + w - 2, y, 12, value, th.accent);
+                    continue;
                 }
-                DrawerRow::CatalogInfo=>{
-                    if let CatalogView::Ready{verified,updates,..}=&self.catalog_view{
-                        let update=match updates{[true,true]=>self.tr("Disk + Network update","Actualizar Disco y Red"),[true,false]=>self.tr("Disk update","Actualización Disco"),[false,true]=>self.tr("Network update","Actualización Red"),_=>self.tr("No updates","Sin actualizaciones")};
-                        c.text(x+2,y,w-4,&format!("{verified} {} | {update}",self.tr("verified","verificados")),th.muted);
-                    }continue
+                DrawerRow::Update(m) => {
+                    let version = self.modules()[m].update.as_deref().unwrap_or("");
+                    c.text(x + 4, y, w - 5, &format!("{} {version}", self.tr("Update to", "Actualizar a")), th.accent);
+                    continue;
                 }
-                DrawerRow::NewModule(i)=>{
-                    if let CatalogView::Ready{new_kinds,..}=&self.catalog_view{
-                        if let Some(name)=new_kinds.get(i){c.text(x+2,y,w-4,&format!("{} {name} ({})",self.tr("New:","Nuevo:"),self.tr("needs support","requiere soporte")),th.accent);}
-                    }continue
-                }
-                _=>{}
+                DrawerRow::Action(m, a) => { c.text(x + 4, y, w - 5, &self.modules()[m].output.actions[a].label, if on { th.text } else { th.accent }); continue; }
+                DrawerRow::Note(m) => { c.text(x + 4, y, w - 5, &self.modules()[m].output.note, th.muted); continue; }
+                _ => {}
             }
             let s = &self.settings;
-            let (label, value) = if let DrawerRow::Setting(item)=rows[line] { match item {
+            let (label, value): (String, String) = if let DrawerRow::Setting(item) = rows[line] { let (label, value) = match item {
                 Item::Lang => (self.tr("Language", "Idioma"), self.tr("English", "Español").to_string()),
-                Item::Colors => (self.tr("Colors", "Colores"), match s.colors {
+                Item::Colors => (self.tr("Colors", "Colores"), if let Some(t) = self.module_theme(&self.theme) { self.own(&t.name) } else { match s.colors {
                     Colors::Night => self.tr("Night", "Noche"), Colors::Amber => self.tr("Amber", "Ámbar"),
-                    Colors::Light => self.tr("Light", "Claro"), Colors::Contrast => self.tr("High contrast", "Alto contraste"), Colors::Windows => "Windows" }.into()),
+                    Colors::Light => self.tr("Light", "Claro"), Colors::Contrast => self.tr("High contrast", "Alto contraste"), Colors::Windows => "Windows" }.into() }),
                 Item::Drawing => (self.tr("Graphs", "Gráficas"), match s.drawing {
                     Drawing::Auto => self.tr("Automatic", "Automático"), Drawing::Braille => "Braille",
                     Drawing::Blocks => self.tr("Blocks", "Bloques"), Drawing::Ascii => "ASCII" }.into()),
@@ -936,31 +1134,32 @@ impl App {
                 Item::Smooth => (self.tr("Motion", "Fluidez"), if s.smooth { self.tr("Always 30 fps", "Siempre 30 fps") } else { self.tr("15 fps, 30 in use", "15 fps, 30 al usar") }.into()),
                 Item::Interval => (self.tr("Read processes", "Leer procesos"), format!("{} {} s", self.tr("every", "cada"), s.interval as f64 / 1000.0)),
                 Item::Gpu => (self.tr("Monitor GPU", "Monitorizar GPU"), if !s.gpu { self.tr("Off", "Desactivada") } else if self.card == Gpu::Missing { self.tr("Not available", "No disponible") } else { self.tr("On", "Activada") }.into()),
-                Item::Disk | Item::Network => unreachable!("module rows use their own state"),
-            }} else if let DrawerRow::Monitor(kind)=rows[line] {
-                let label=match kind{ModuleKind::Disk=>self.tr("Monitor disk","Monitorizar disco"),ModuleKind::Network=>self.tr("Monitor network","Monitorizar red")};
-                let active=self.modules.unwrap()[kind.index()].status==ModuleStatus::Active;
-                (label,if active{self.tr("On","Activado")}else{self.tr("Off","Desactivado")}.into())
-            } else {
-                let DrawerRow::Package(kind)=rows[line] else{continue};
-                let label=match kind {ModuleKind::Disk=>self.tr("Disk","Disco"),ModuleKind::Network=>self.tr("Network","Red")};
-                let status=self.modules.unwrap()[kind.index()].status;
-                let value=match status {
-                    ModuleStatus::Available => self.tr("Download", "Descargar").into(),
-                    ModuleStatus::Downloading{received,total:Some(total)} if total>0 => {
-                        let pct=(received.saturating_mul(100)/total).min(100); let blocks=(pct*8/100) as usize;
-                        format!("[{}{}] {}%", "#".repeat(blocks), "-".repeat(8-blocks),pct)
-                    },
-                    ModuleStatus::Downloading{received,..}=>format!("{} KiB",received/1024),
-                    ModuleStatus::Installing=>self.tr("Verify / install", "Verif. / instalar").into(),
-                    ModuleStatus::Installed=>self.tr("Activate", "Activar").into(),
-                    ModuleStatus::Active=>self.tr("Deactivate", "Desactivar").into(),
-                    ModuleStatus::Invalid=>self.tr("Invalid file", "Archivo inválido").into(),
-                    ModuleStatus::Failed=>self.tr("Error / retry", "Error / reintentar").into(),
-                };(label,value)
+            }; (label.into(), value) } else {
+                if let DrawerRow::Option(m, o) = rows[line] {
+                    let m = &self.modules()[m];
+                    let option = &m.output.options[o];
+                    (format!("  {}", option.label), option.values[m.chosen.get(o).copied().unwrap_or(0).min(option.values.len() - 1)].1.clone())
+                } else {
+                let DrawerRow::Module(m) = rows[line] else { continue };
+                let m = &self.modules()[m];
+                let value = match m.status {
+                    Status::Available => self.tr("Download", "Descargar").into(),
+                    Status::Downloading { received, total: Some(total) } if total > 0 => {
+                        let done = (received.saturating_mul(100) / total).min(100) as usize;
+                        format!("[{}{}] {done}%", "#".repeat(done * 8 / 100), "-".repeat(8 - done * 8 / 100))
+                    }
+                    Status::Downloading { received, .. } => format!("{} KiB", received / 1024),
+                    Status::Installing => self.tr("Verify / install", "Verif. / instalar").into(),
+                    Status::On => self.tr("On", "Activado").into(),
+                    Status::Off => self.tr("Off", "Desactivado").into(),
+                    Status::Invalid => self.tr("Reinstall", "Reinstalar").into(),
+                    Status::Failed => self.tr("Error / retry", "Error / reintentar").into(),
+                };
+                (self.own(&m.card.name) + if m.local { " (local)" } else { "" }, value)
+                }
             };
-            c.text(x + 2, y, w - FIELD - 4, label, if on { th.text } else { th.muted });
-            if matches!(rows[line],DrawerRow::Monitor(_)){
+            c.text(x + 2, y, w - FIELD - 4, &label, if on { th.text } else { th.muted });
+            if self.removable(rows.get(line)){
                 c.text(value_x+2,y,13,&value,th.text);
                 c.text(value_x+15,y,8,self.tr("X Remove","X Quitar"),th.accent);
             }else{
@@ -970,6 +1169,14 @@ impl App {
             for (dx, ch) in [(0, "<"), (FIELD - 1, ">")] { c.text(value_x + dx, y, 1, ch, if on { th.accent } else { th.muted }); }
         }
         if room < lines {
+            // What the chosen module is for, in place of the note about the file.
+            if let DrawerRow::Module(m) | DrawerRow::Update(m) | DrawerRow::Option(m, _) | DrawerRow::Action(m, _) = rows[chosen.min(total - 1)] {
+                let m = &self.modules()[m];
+                let about = self.own(&m.card.about);
+                let version = if m.card.version.is_empty() { String::new() } else { format!("{} ", m.card.version) };
+                c.text(x + 2, y + lines + gap, w - 3, &format!("{version}{about}"), th.muted);
+                return;
+            }
             let (note, color) = match self.storage {
                 Storage::None => return,
                 Storage::Saved => (self.tr("Saved in taskmon.ini", "Se guarda en taskmon.ini"), th.muted),
@@ -1018,6 +1225,15 @@ impl Plot {
 }
 
 /// Bar that advances by fractions of a cell: the last one blends with the background.
+/// Empty box with its border.
+fn frame(c: &mut Canvas, (x, y): (usize, usize), (w, h): (usize, usize), ascii: bool) {
+    let th = c.theme;
+    let [tl, tr, bl, br, across, down] = if ascii { ['+', '+', '+', '+', '-', '|'] } else { ['┌', '┐', '└', '┘', '─', '│'] };
+    c.fill(x, y, w, h, th.panel);
+    for i in 1..w - 1 { c.put(x + i, y, across, th.line, th.panel); c.put(x + i, y + h - 1, across, th.line, th.panel); }
+    for j in 1..h - 1 { c.put(x, y + j, down, th.line, th.panel); c.put(x + w - 1, y + j, down, th.line, th.panel); }
+    for (cx, cy, ch) in [(x, y, tl), (x + w - 1, y, tr), (x, y + h - 1, bl), (x + w - 1, y + h - 1, br)] { c.put(cx, cy, ch, th.line, th.panel); }
+}
 fn draw_bar(c: &mut Canvas, x: usize, y: usize, w: usize, level: f64, color: impl Fn(f64) -> Rgb, bg: Rgb, ascii: bool) {
     let th = c.theme;
     let filled = level.clamp(0.0, 1.0) * w as f64;
@@ -1039,11 +1255,7 @@ impl Panel<'_> {
         let th = c.theme;
         let (x, y, w, h) = (self.x, self.y, self.w, self.h);
         let ascii = plot.style == Style::Ascii;
-        let [tl, tr, bl, br, across, down] = if ascii { ['+', '+', '+', '+', '-', '|'] } else { ['┌', '┐', '└', '┘', '─', '│'] };
-        c.fill(x, y, w, h, th.panel);
-        for i in 1..w - 1 { c.put(x + i, y, across, th.line, th.panel); c.put(x + i, y + h - 1, across, th.line, th.panel); }
-        for j in 1..h - 1 { c.put(x, y + j, down, th.line, th.panel); c.put(x + w - 1, y + j, down, th.line, th.panel); }
-        for (cx, cy, ch) in [(x, y, tl), (x + w - 1, y, tr), (x, y + h - 1, bl), (x + w - 1, y + h - 1, br)] { c.put(cx, cy, ch, th.line, th.panel); }
+        frame(c, (x, y), (w, h), ascii);
         let title=format!(" {} ",self.title);
         c.text(x+2,y,w.saturating_sub(4),&title,th.muted);
         let value_x=2+title.chars().count();
@@ -1089,7 +1301,6 @@ impl Panel<'_> {
     fn draw_fine(&self, c: &mut Canvas, history: &VecDeque<(Instant, f64)>, plot: Plot, rows: usize) {
         let th = c.theme;
         // Bits of each column of dots, from bottom to top.
-        const DOTS: [[u32; 4]; 2] = [[0x40, 0x04, 0x02, 0x01], [0x80, 0x20, 0x10, 0x08]];
         let height = rows * 4;
         let columns = self.w - 4;
         for i in 0..columns {
@@ -1164,34 +1375,115 @@ mod tests {
             assert!(WINDOWS.gpu[i].2 > WINDOWS.gpu[i].0 && WINDOWS.gpu[i].0 > WINDOWS.gpu[i].1);
         }
     }
-    #[test] fn modules_have_real_progress_and_separate_actions() {
-        let t=Instant::now();let mut a=App::new(Settings::default(),true);let mut c=Canvas::new(120,30);
-        a.set_module_views([ModuleView::new(ModuleStatus::Available),ModuleView::new(ModuleStatus::Installed)]);
-        a.handle(Input::Char('s'),t);for _ in 0..7{a.handle(Input::Down,t);}
-        assert_eq!(a.drawer_rows()[a.editing.unwrap()],DrawerRow::Monitor(ModuleKind::Network));
-        a.handle(Input::Enter,t);assert_eq!(a.take_module_request(),Some(ModuleKind::Network));
-        a.handle(Input::Down,t);assert_eq!(a.drawer_rows()[a.editing.unwrap()],DrawerRow::Package(ModuleKind::Disk));
-        a.handle(Input::Enter,t);assert_eq!(a.take_module_request(),Some(ModuleKind::Disk));
-        a.set_module_views([ModuleView::new(ModuleStatus::Downloading{received:60,total:Some(100)}),ModuleView::new(ModuleStatus::Installed)]);
-        a.draw(&mut c,t);assert!(screen(&c).contains("60%")&&screen(&c).contains("MODULES"));
-        let lines:Vec<_>=screen(&c).lines().map(str::to_owned).collect();
-        let header=lines.iter().position(|l|l.contains("MODULES")).unwrap();
-        assert!(lines[header-1].chars().skip(120-SETTINGS_WIDTH).all(|c|c==' '));
-        a.handle(Input::Enter,t);assert_eq!(a.take_module_request(),None);
-        a.set_module_views([ModuleView::new(ModuleStatus::Active),ModuleView::new(ModuleStatus::Installed)]);
-        assert_eq!(a.drawer_rows()[a.editing.unwrap()],DrawerRow::Monitor(ModuleKind::Disk));
-        a.draw(&mut c,t);assert!(screen(&c).contains("Monitor disk")&&screen(&c).contains("Monitor network")&&screen(&c).contains("Refresh module list"));
-        assert!(!screen(&c).contains("Download"));
-        a.handle(Input::Char('x'),t);assert_eq!(a.take_module_remove_request(),Some(ModuleKind::Disk));
-        a.handle(Input::Delete,t);assert_eq!(a.take_module_remove_request(),Some(ModuleKind::Disk));
-        a.handle(Input::Char(' '),t);assert_eq!(a.take_module_request(),Some(ModuleKind::Disk));assert!(a.paused.is_none());
-        assert!(!a.take_catalog_request());
-        a.handle(Input::End,t);a.handle(Input::Down,t);a.handle(Input::Down,t);
-        assert_eq!(a.drawer_rows()[a.editing.unwrap()],DrawerRow::Catalog);
-        a.handle(Input::Enter,t);assert!(a.take_catalog_request());
-        a.set_catalog_view(CatalogView::Ready{verified:2,updates:[false,false],new_kinds:vec![]});
-        a.draw(&mut c,t);assert!(screen(&c).contains("2 verified"));
-        let mut small=Canvas::new(MIN_WIDTH,MIN_HEIGHT);a.draw(&mut small,t);
+    fn module(id: &str, status: Status, lines: &[&str]) -> View {
+        let mut output = crate::module_api::Output::default();
+        for line in lines { assert!(output.read(line), "{line}"); }
+        let name = |s: &str| format!("{}{s}", id.to_uppercase());
+        View { card: crate::module_api::Card { id: id.into(), version: "1.0.0".into(), name: [name(""), name("-es")], about: [format!("About {id}"), String::new()] }, status, local: false, update: None, chosen: vec![0; output.options.len()], output }
+    }
+    #[test] fn any_module_can_be_installed_used_and_removed() {
+        let t = Instant::now(); let mut a = App::new(Settings::default(), true); let mut c = Canvas::new(120, 34);
+        a.set_modules(vec![module("alpha", Status::Available, &[]), module("beta", Status::On, &["action fix Fix it", "note All right"])], t);
+        a.handle(Input::Char('s'), t);
+        for _ in 0..7 { a.handle(Input::Down, t); }
+        let row = |a: &App| a.drawer_rows()[a.editing.unwrap()];
+        assert_eq!(row(&a), DrawerRow::Module(0));
+        a.handle(Input::Enter, t); assert_eq!(a.take_requests(), [Request::Toggle("alpha".into())]);
+        a.handle(Input::Delete, t); assert!(a.take_requests().is_empty(), "nothing to remove yet");
+        a.draw(&mut c, t); assert!(screen(&c).contains("Download") && screen(&c).contains("1.0.0 About alpha"));
+        a.set_modules(vec![module("alpha", Status::Downloading { received: 60, total: Some(100) }, &[]), module("beta", Status::On, &["action fix Fix it", "note All right"])], t);
+        a.draw(&mut c, t); assert!(screen(&c).contains("60%"));
+        a.handle(Input::Enter, t); assert!(a.take_requests().is_empty(), "busy");
+        a.handle(Input::Down, t); assert_eq!(row(&a), DrawerRow::Module(1));
+        a.handle(Input::Char('x'), t); assert_eq!(a.take_requests(), [Request::Remove("beta".into())]);
+        a.handle(Input::Down, t); a.handle(Input::Enter, t);
+        assert_eq!(a.take_requests(), [Request::Act("beta".into(), "fix".into())]);
+        // Another module appears before it: the same row is still chosen.
+        let mut beta = module("beta", Status::On, &["action more More", "action fix Fix it"]); beta.update = Some("1.2.0".into());
+        a.set_modules(vec![module("aaa", Status::Available, &[]), module("alpha", Status::Off, &[]), beta], t);
+        assert_eq!(row(&a), DrawerRow::Action(2, 1));
+        a.handle(Input::Up, t); a.handle(Input::Up, t); a.handle(Input::Enter, t);
+        assert_eq!(a.take_requests(), [Request::Update("beta".into())]);
+        a.draw(&mut c, t); assert!(screen(&c).contains("Update to 1.2.0"));
+        for _ in 0..5 { a.handle(Input::Down, t); }
+        assert_eq!(row(&a), DrawerRow::List);
+        a.handle(Input::Char(' '), t); assert_eq!(a.take_requests(), [Request::List]); assert!(a.paused.is_none());
+        a.set_modules(vec![], t); assert_eq!(row(&a), DrawerRow::List);
+        a.draw(&mut Canvas::new(MIN_WIDTH, MIN_HEIGHT), t);
+    }
+    #[test] fn a_module_can_add_a_large_graph_like_the_ones_of_the_program() {
+        let t = Instant::now(); let mut a = App::new(Settings::default(), true); let mut c = Canvas::new(120, 30);
+        a.ingest_gpu(gpu(40.0, &[]), t);
+        for s in 0..20 {
+            let level = 40 + s;
+            a.set_modules(vec![module("npu", Status::On, &["data 0 Memory|1.0 GiB", &format!("graph 0 NPU|{level}%|{level}|1.0 GiB|7ad1c4")])], after(t, s * 1000));
+            a.draw(&mut c, after(t, s * 1000 + 500));
+        }
+        let text = screen(&c);
+        let top = text.lines().nth(1).unwrap();
+        assert!(["CPU", "GPU", "RAM", "NPU 59%"].iter().all(|p| top.contains(p)), "{text}");
+        let right: String = text.lines().skip(2).take(10).map(|l| l.chars().skip(92).collect::<String>()).collect();
+        assert!(right.contains(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch)), "its graph is drawn: {text}");
+        assert!(text.contains("Memory 1.0 GiB"));
+        // Without room for a fourth graph, it is one more value.
+        let mut narrow = Canvas::new(70, 30); a.draw(&mut narrow, after(t, 20_000));
+        let text = screen(&narrow);
+        assert!(!text.lines().nth(1).unwrap().contains("NPU") && text.lines().any(|l| l.contains("│ NPU")), "{text}");
+        for (w, h) in [(56, 12), (90, 18), (300, 60)] { a.draw(&mut Canvas::new(w, h), after(t, 21_000)); }
+        a.set_modules(vec![module("npu", Status::Off, &[])], after(t, 22_000)); a.draw(&mut c, after(t, 22_000));
+        assert!(!screen(&c).lines().take(14).any(|l| l.contains("NPU")) && a.graphs.is_empty());
+    }
+    #[test] fn modules_add_settings_themes_facts_and_a_column_to_sort_by() {
+        let t = Instant::now(); let mut c = Canvas::new(140, 34); let mut a = App::new(Settings::default(), true);
+        a.ingest(snapshot(1, 5.0, &[(1, Some(9.0), 1), (2, Some(5.0), 1), (3, Some(1.0), 1)]), t);
+        a.draw(&mut c, t); let before = screen(&c);
+        let sea = format!("theme sea Sea|Mar|{}", vec!["102030"; 17].join(","));
+        let view = |status| module("beta", status, &["option unit Unit|bytes=MiB|bits=Mbit|auto=Best", "detail cpu 62 °C", &sea, "column I/O", "cell 1 5 KiB|5", "cell 3 9 KiB|9", "show"]);
+        a.set_modules(vec![view(Status::On)], t); a.draw(&mut c, t);
+        let text = screen(&c);
+        assert!(text.contains(" 62 °C ─") && text.contains("E I/O"), "{text}");
+        a.handle(Input::Char('e'), t); assert_eq!(pids(&a), [3, 1, 2], "without a number, last");
+        let (x, y) = (a.layout.extra_x + 1, a.layout.list_y - 1);
+        a.handle(Input::Click(x, y), t); assert_eq!(pids(&a), [1, 3, 2]);
+        // Its setting is one more row, and goes round in both directions.
+        a.handle(Input::Char('s'), t); for _ in 0..8 { a.handle(Input::Down, t); }
+        assert_eq!(a.drawer_rows()[a.editing.unwrap()], DrawerRow::Option(0, 0));
+        a.draw(&mut c, t); assert!(screen(&c).contains("Unit") && screen(&c).contains("MiB"));
+        a.handle(Input::Right, t); a.handle(Input::Left, t);
+        assert_eq!(a.take_requests(), [Request::Set("beta".into(), "unit".into(), "bits".into()), Request::Set("beta".into(), "unit".into(), "auto".into())]);
+        // Its theme comes after those of the program.
+        for _ in 0..7 { a.handle(Input::Up, t); }
+        for _ in 0..5 { a.handle(Input::Right, t); }
+        a.draw(&mut c, t); assert_eq!((a.take_changes(), c.theme.bg, a.theme.as_str()), (vec![Item::Colors], (16, 32, 48), "beta.sea"));
+        assert!(screen(&c).contains("Sea"));
+        a.handle(Input::Escape, t);
+        // Turned off, everything goes back; the theme is remembered for the next time.
+        a.set_modules(vec![view(Status::Off)], t); a.settings.colors = Colors::Night; a.set_sort(Sort::Cpu); a.set_sort(Sort::Cpu); a.draw(&mut c, t);
+        assert_eq!((c.theme.bg, screen(&c) == before, a.theme.as_str()), (NIGHT.bg, true, "beta.sea"), "{}", screen(&c));
+        a.set_modules(vec![view(Status::On)], t); a.draw(&mut c, t); assert_eq!(c.theme.bg, (16, 32, 48));
+        for (w, h) in [(56, 12), (72, 20), (75, 20), (400, 60)] { a.draw(&mut Canvas::new(w, h), t); }
+    }
+    #[test] fn modules_add_data_a_column_and_icons_and_leave_no_trace() {
+        let t = Instant::now(); let mut c = Canvas::new(120, 30);
+        let mut a = App::new(Settings::default(), true);
+        a.ingest(snapshot(1, 5.0, &[(1, Some(9.0), 1), (2, Some(5.0), 1)]), t);
+        a.draw(&mut c, t); let before = screen(&c);
+        let on = |status| vec![module("beta", status, &["data 0 Read|3.4 MiB/s|50", "data 1 Write|0 B/s", "column I/O", "cell 2 77 KiB", "show", "icon cpu \u{f2db}", "icon process \u{f013}", "icon exe:p2.exe \u{f268}"])];
+        a.set_modules(on(Status::On), t); a.draw(&mut c, t);
+        let text = screen(&c);
+        for part in ["BETA", "Read  3.4 MiB/s", "Write 0 B/s", "I/O", "77 KiB", "\u{f2db} CPU", "\u{f013} p1.exe", "\u{f268} p2.exe"] { assert!(text.contains(part), "{part}: {text}"); }
+        // Two modules share the line; in a low window each one takes a single line without a box.
+        let two = |a: &mut App| a.set_modules(vec![module("one", Status::On, &["data 0 Read|1 B/s|5"]), module("two", Status::On, &["data 0 Down|2 B/s|5", "data 1 Up|3 B/s"])], t);
+        two(&mut a); a.draw(&mut c, t);
+        assert!(screen(&c).lines().any(|l| l.contains("┌─ ONE ─") && l.contains("┌─ TWO ─")), "{}", screen(&c));
+        let mut low = Canvas::new(120, 22); a.draw(&mut low, t);
+        assert!(screen(&low).lines().any(|l| l.contains("TWO") && l.contains("Down 2 B/s") && l.contains("Up 3 B/s")) && !screen(&low).contains("─ ONE ─"));
+        a.set_modules(on(Status::On), t);
+        a.settings.lang = Lang::Es; a.draw(&mut c, t); assert!(screen(&c).contains("BETA-ES")); a.settings.lang = Lang::En;
+        a.settings.drawing = Drawing::Ascii; a.set_modules(on(Status::On), t); a.draw(&mut c, t); assert!(!screen(&c).contains(|c| matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{2800}'..='\u{28ff}')), "no icons in ASCII: {}", screen(&c)); a.settings.drawing = Drawing::Auto;
+        for (w, h) in [(56, 12), (70, 18), (200, 60)] { a.set_modules(on(Status::On), t); a.draw(&mut Canvas::new(w, h), t); }
+        a.set_modules(on(Status::Off), t); a.draw(&mut c, t);
+        assert_eq!(screen(&c), before);
     }
     #[test] fn cpu_detail_click_and_back_with_small_grid(){
         let t=Instant::now();let mut a=App::new(Settings::default(),true);a.enable_cpu_detail();
@@ -1220,7 +1512,7 @@ mod tests {
         assert_eq!(pids(&a), [1, 2]); assert_eq!(a.take_changes(), [Item::Gpu]);
         assert!(screen(&c).contains("CPU") && screen(&c).contains("RAM") && !screen(&c).contains("GPU"));
         a.ingest_gpu(gpu(99.0, &[(2, 99.0)]), t); assert!(a.gpu.is_empty());
-        assert!(!Settings::parse(&a.settings.text()).gpu);
+        assert!(!Settings::parse(&a.settings.text(&Default::default())).gpu);
         a.handle(Input::Char('V'), t); a.draw(&mut c, t);
         assert!(a.settings.gpu && a.has_gpu() && a.gpu.is_empty());
         a.ingest_gpu(gpu(12.0, &[(2, 12.0)]), t); assert_eq!(a.gpu.back().unwrap().1, 12.0);

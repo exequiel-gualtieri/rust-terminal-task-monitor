@@ -1,0 +1,2 @@
+TASKMON-CATALOG/2 clock 1.10.0 bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb Clock|Reloj|Shows the time|Muestra la hora
+969c36f1d398a4882e92e757947a1744e2c846385ac87794a06e52d3f47ea14ea4ff9b3b5931e1190f929894ff0119f8a1c917e4f666dccd4f43505e5827956b

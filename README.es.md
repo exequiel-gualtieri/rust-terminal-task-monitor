@@ -30,6 +30,7 @@ Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior. Clona con 
 | Flechas, `Re Pág` `Av Pág` `Inicio` `Fin`, rueda | Moverse por la lista |
 | `C` `G` `M` `P` `N`, o clic en la cabecera | Ordenar por CPU, GPU, RAM, PID o nombre. Repite para invertir |
 | `F` o `/` | Buscar por nombre o PID mientras escribes. `Intro` mantiene el resultado; `Esc` vuelve a la lista completa |
+| `E` | Ordenar por la columna que añade un módulo |
 | `D` | Alternar puntos finos y bloques |
 | `+` `-` | Ver menos o más tiempo |
 | `S` | Panel lateral de ajustes (pantalla completa en ventanas estrechas). Flechas o clics; `S` o `Esc` lo cierran |
@@ -43,10 +44,12 @@ Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior. Clona con 
 
 `--smooth` mantiene siempre 30 fotogramas por segundo, con cerca del doble de CPU. El resto de opciones, con `--help`.
 
-### Módulos opcionales
-La actividad de disco y red va en dos programas aparte, para que quien no la quiera no cargue con ella. En Ajustes (`S`), elige uno y *Descargar*. Están en [su propio repositorio](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules), que es un submódulo Git de este (`modules-src`).
+### Módulos
+Los módulos añaden cosas al panel: actividad de disco y red, iconos y lo que venga después. El programa funciona igual sin ellos y no conoce ninguno de antemano. En Ajustes (`S`), elige *Módulos disponibles* y después el que quieras.
 
-Antes de instalar un módulo, el programa comprueba la firma del catálogo oficial y el SHA-256 del archivo, y vuelve a comprobar el archivo cada vez que lo arranca. Los módulos solo leen contadores, no piden permisos y se detienen al desactivarlos. Para actualizar uno, quítalo y descárgalo de nuevo. Nada se descarga por su cuenta.
+Cada módulo es un programa aparte, de [su propio repositorio](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules), que es un submódulo Git de este (`modules-src`). Antes de instalarlo, taskmon comprueba la firma de su ficha y el SHA-256 del archivo, y vuelve a comprobar el archivo cada vez que lo arranca. Los módulos funcionan sin permisos de administrador y se detienen al desactivarlos. Si uno falla, solo se detiene ese. Nada se descarga ni se actualiza por su cuenta.
+
+Puedes escribir uno en cualquier lenguaje: solo tiene que imprimir líneas de texto. Se explica en [cómo hacer un módulo](docs/modules.md) (en inglés). Para probarlo, `taskmon --local-modules CARPETA`.
 
 ## Comparado con el Administrador de tareas
 

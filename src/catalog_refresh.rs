@@ -1,35 +1,25 @@
-//! Explicit, metadata-only catalog refresh. Never downloads or executes a module.
-use crate::module_catalog::parse_descriptor;
-use crate::module_download::{fetch_catalog_descriptor,fetch_catalog_listing,valid_catalog_id};
+//! List of available modules. It only reads cards: nothing is downloaded or run here.
+use crate::module_api::valid_id;
+use crate::module_catalog::{parse, Entry};
+use crate::module_download::{fetch_card, fetch_listing};
 const MAX_LIST_BYTES:usize=256*1024;
-const MAX_LIST_ENTRIES:usize=64;
-const MAX_DESCRIPTORS:usize=24;
-#[derive(Debug)]
-pub struct RefreshResult {pub verified:usize,pub updates:[bool;2],pub new_kinds:Vec<String>}
-/// The caller invokes this on demand, off the UI thread; no startup side effects.
-pub fn refresh(installed_hashes:[Option<String>;2])->Result<RefreshResult,String>{
-    let bytes=fetch_catalog_listing()?;
-    refresh_from(&bytes,installed_hashes,fetch_catalog_descriptor)
-}
-fn refresh_from(bytes:&[u8],installed:[Option<String>;2],mut fetch:impl FnMut(&str)->Result<Vec<u8>,String>)->Result<RefreshResult,String>{
-    let ids=parse_listing(bytes)?;
-    // Known modules must be present. The unsigned listing cannot hide either.
-    if !ids.iter().any(|id|id=="disk")||!ids.iter().any(|id|id=="network"){return Err("Incomplete official module listing".into())}
-    let mut result=RefreshResult{verified:0,updates:[false;2],new_kinds:Vec::new()};
-    for id in ids {
-        let (_,hash)=parse_descriptor(&id,&fetch(&id)?)?;
-        result.verified+=1;
-        match id.as_str(){
-            "disk"=>result.updates[0]=installed[0].as_ref().is_some_and(|h|!h.eq_ignore_ascii_case(&hash)),
-            "network"=>result.updates[1]=installed[1].as_ref().is_some_and(|h|!h.eq_ignore_ascii_case(&hash)),
-            _=>result.new_kinds.push(id), // informational only; no URL or executable is produced.
-        }
+const MAX_LIST_ENTRIES:usize=200;
+const MAX_CARDS:usize=64;
+
+/// Verified cards, and how many were left out for not being valid.
+pub struct Found { pub entries: Vec<Entry>, pub rejected: usize }
+
+/// Only called when the user asks for it, outside the thread that draws.
+pub fn refresh() -> Result<Found, String> { refresh_from(&fetch_listing()?, |id| parse(id, &fetch_card(id)?)) }
+/// A wrong card does not hide the rest.
+fn refresh_from(listing: &[u8], mut card: impl FnMut(&str) -> Result<Entry, String>) -> Result<Found, String> {
+    let mut found = Found { entries: Vec::new(), rejected: 0 };
+    for id in parse_listing(listing)? {
+        match card(&id) { Ok(entry) => found.entries.push(entry), Err(_) => found.rejected += 1 }
     }
-    Ok(result)
+    Ok(found)
 }
-/// Small bounded JSON reader for GitHub Contents. Only plain ASCII name/type
-/// strings are used, and only validated names are passed to fixed-origin fetch.
-/// Other JSON fields are skipped structurally, never interpreted as URLs.
+/// Small bounded JSON reader for the GitHub list. Only names and types are used; everything else is skipped.
 struct Json<'a>{bytes:&'a [u8],pos:usize}
 impl<'a> Json<'a>{
     fn ws(&mut self){while self.bytes.get(self.pos).is_some_and(|b|matches!(*b,b' '|b'\t'|b'\n'|b'\r')){self.pos+=1}}
@@ -75,7 +65,7 @@ impl<'a> Json<'a>{
             if self.eat(b'}'){break}self.req(b',')?;
         }
         if kind!=Some("file"){return Ok(None)}
-        Ok(name.and_then(|n|n.strip_suffix(".txt")).filter(|id|valid_catalog_id(id)))
+        Ok(name.and_then(|n|n.strip_suffix(".txt")).filter(|id|valid_id(id)))
     }
 }
 fn parse_listing(bytes:&[u8])->Result<Vec<String>,String>{
@@ -85,7 +75,7 @@ fn parse_listing(bytes:&[u8])->Result<Vec<String>,String>{
         entries+=1;if entries>MAX_LIST_ENTRIES{return Err("Catalog entry limit reached".into())}
         if let Some(id)=json.entry()?{
             if ids.iter().any(|s|s==id){return Err("Duplicate module ID".into())}
-            if ids.len()>=MAX_DESCRIPTORS{return Err("Catalog descriptor limit reached".into())}
+            if ids.len()>=MAX_CARDS{return Err("Catalog card limit reached".into())}
             ids.push(id.to_string());
         }
         if json.eat(b']'){break}json.req(b',')?;
@@ -94,14 +84,19 @@ fn parse_listing(bytes:&[u8])->Result<Vec<String>,String>{
     ids.sort_unstable();Ok(ids)
 }
 #[cfg(test)]
-mod tests{
+mod tests {
     use super::*;
-    const DISK:&[u8]=include_bytes!("../modules-src/catalog/disk.txt");
-    const NETWORK:&[u8]=include_bytes!("../modules-src/catalog/network.txt");
-    const LIST:&[u8]=br#"[{"type":"file","name":"network.txt","_links":{"html":"ignore [this]"}},{"name":"disk.txt","type":"file","size":225},{"name":"public-key.bin","type":"file"},{"name":"../unsafe.txt","type":"file"},{"name":"folder.txt","type":"dir"}]"#;
-    fn fetch(id:&str)->Result<Vec<u8>,String>{match id{"disk"=>Ok(DISK.to_vec()),"network"=>Ok(NETWORK.to_vec()),_=>Err("unexpected id".into())}}
-    #[test]fn listing_is_only_hint(){assert_eq!(parse_listing(LIST).unwrap(),vec!["disk","network"]);let (_,hash)=parse_descriptor("disk",DISK).unwrap();let r=refresh_from(LIST,[Some(hash),Some("0".repeat(64))],fetch).unwrap();assert_eq!(r.verified,2);assert_eq!(r.updates,[false,true]);assert!(r.new_kinds.is_empty());}
-    #[test]fn not_installed_is_not_update(){let r=refresh_from(LIST,[None,None],fetch).unwrap();assert_eq!(r.updates,[false,false]);}
-    #[test]fn signatures_required_including_unknown(){assert!(refresh_from(LIST,[None,None],|id|{let mut b=fetch(id)?;b[15]^=1;Ok(b)}).is_err());let list=br#"[{"name":"disk.txt","type":"file"},{"name":"network.txt","type":"file"},{"name":"sensors.txt","type":"file"}]"#;assert!(refresh_from(list,[None,None],|id|if id=="sensors"{Ok(DISK.to_vec())}else{fetch(id)}).is_err());}
-    #[test]fn malformed_lists_fail(){assert!(parse_listing(b"[] extra").is_err());assert!(parse_listing(br#"[{"name":"disk.txt","name":"network.txt","type":"file"}]"#).is_err());assert!(parse_listing(br#"[{"name":"disk.txt","type":"file"},{"name":"disk.txt","type":"file"}]"#).is_err());assert!(refresh_from(b"[]",[None,None],fetch).is_err());assert!(parse_listing(&vec![0;MAX_LIST_BYTES+1]).is_err());}
+    use crate::module_catalog::tests::{parse_test, CLOCK};
+    const LIST: &[u8] = br#"[{"type":"file","name":"clock.txt","_links":{"html":"ignore [this]"}},{"name":"broken.txt","type":"file","size":225},{"name":"public-key.bin","type":"file"},{"name":"../unsafe.txt","type":"file"},{"name":"folder.txt","type":"dir"}]"#;
+    #[test] fn any_module_in_the_list_appears_and_a_bad_one_does_not_hide_it() {
+        assert_eq!(parse_listing(LIST).unwrap(), ["broken", "clock"]);
+        let found = refresh_from(LIST, |id| parse_test(id, CLOCK)).unwrap();
+        assert_eq!((found.entries.len(), found.rejected, found.entries[0].card.id.as_str()), (1, 1, "clock"));
+        assert!(refresh_from(b"[]", |id| parse_test(id, CLOCK)).unwrap().entries.is_empty());
+    }
+    #[test] fn malformed_lists_fail() {
+        for bad in [&b"[] extra"[..], b"{}", b"", br#"[{"name":"a.txt","name":"b.txt","type":"file"}]"#, br#"[{"name":"a.txt","type":"file"},{"name":"a.txt","type":"file"}]"#, br#"[{"name":"a.txt","type":"file"}"#] {
+            assert!(parse_listing(bad).is_err());
+        }
+    }
 }

@@ -14,6 +14,11 @@ jobs:
           submodules: recursive
       - run: cargo test --locked
       - run: cargo build --release --locked
+      - name: Opens on any PC
+        shell: pwsh
+        run: |
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes('target/release/taskmon.exe'))
+          if ($text -match 'VCRUNTIME140|api-ms-win-crt') { throw 'taskmon.exe needs the Visual C++ runtime' }
       - name: Website panel
         run: |
           rustup target add wasm32-unknown-unknown

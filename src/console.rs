@@ -20,6 +20,7 @@ const _: () = assert!(std::mem::size_of::<FontInfo>() == 84 && std::mem::size_of
 #[link(name = "kernel32")]
 extern "system" {
     fn GetStdHandle(which: u32) -> Handle;
+    fn SetStdHandle(which: u32, h: Handle) -> i32;
     fn GetConsoleMode(h: Handle, mode: *mut u32) -> i32;
     fn SetConsoleMode(h: Handle, mode: u32) -> i32;
     fn GetConsoleScreenBufferInfo(h: Handle, info: *mut ScreenInfo) -> i32;
@@ -160,6 +161,19 @@ impl Drop for Console {
         // SAFETY: same handles and modes read when opening.
         unsafe { SetConsoleCtrlHandler(Some(on_signal), 0); SetConsoleMode(self.output, self.old_out); SetConsoleMode(self.input, self.old_in); }
     }
+}
+/// This same program, with the same options, in a new window of the terminal the user has chosen in Windows.
+/// The console of this one must be already closed.
+pub fn open_another() -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    const NEW_CONSOLE: u32 = 0x10;
+    // SAFETY: plain calls. The new process must use its own console and not the handles of this one, which is about to end.
+    unsafe { for which in [-10i32, -11, -12] { SetStdHandle(which as u32, std::ptr::null_mut()); } }
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.args(std::env::args_os().skip(1)).creation_flags(NEW_CONSOLE);
+    // They describe the window that is closing.
+    for name in ["WT_SESSION", "WT_PROFILE_ID", "TERM_PROGRAM"] { command.env_remove(name); }
+    command.spawn().map(drop)
 }
 fn translate(vk: u16, ch: u16, control: u32) -> Option<Input> {
     Some(match vk {

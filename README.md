@@ -41,6 +41,7 @@ cargo build --release
 | Arrows, `PgUp` `PgDn` `Home` `End`, wheel | Move through the list |
 | `C` `G` `M` `P` `N`, or click a header | Sort by CPU, GPU, RAM, PID or name. Repeat to reverse |
 | `F` or `/` | Search by name or PID as you type. `Enter` keeps the result; `Esc` shows the whole list again |
+| `E` | Sort by the column that a module adds |
 | `D` | Switch between fine dots and blocks |
 | `+` `-` | Show less or more time in the graphs |
 | `S` | Side settings drawer (full-screen in narrow windows). Arrows or clicks; `S` or `Esc` closes it |
@@ -50,10 +51,12 @@ cargo build --release
 | `A` | ASCII only |
 | `Q` `Esc` `Ctrl+C` | Quit |
 
-### Optional modules
-Disk and network activity come as two separate programs, so whoever does not want them does not carry them. In Settings (`S`), choose one and *Download*. They live in [their own repository](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules), which is a Git submodule of this one (`modules-src`).
+### Modules
+Modules add things to the panel: disk and network activity, icons, and whatever comes next. The program works the same without them and knows none in advance. In Settings (`S`), choose *Available modules* and then the one you want.
 
-Before installing a module, the program checks the signature of the official catalog and the SHA-256 of the file, and it checks the file again every time it starts it. Modules only read counters, run without special rights and stop when you turn them off. To update one, remove it and download it again. Nothing is downloaded on its own.
+Each module is a separate program from [its own repository](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules), which is a Git submodule of this one (`modules-src`). Before installing it, taskmon checks the signature of its card and the SHA-256 of the file, and it checks the file again every time it starts it. Modules run without administrator rights and stop when you turn them off. If one fails, only that one stops. Nothing is downloaded or updated on its own.
+
+You can write one in any language: it only has to print lines of text. See [how to write a module](docs/modules.md).
 
 ### Settings
 
@@ -70,6 +73,7 @@ These options win over the file and are not saved:
 | `--plain` | Continuous text, no panel. Also used when the output is redirected |
 | `--once`, `--samples 1..300` | One or several samples as text |
 | `--interval-ms 500..5000` | Time between process samples |
+| `--local-modules FOLDER` | Try unsigned modules of your own. Only use a folder you trust |
 
 Each process bar is relative to the largest one in the list, not to 100%. New processes appear in green and fade. Rows stay in place while you scroll.
 

@@ -1,204 +1,490 @@
-//! Owns the optional module lifecycle. No network or child process until requested.
+//! Finds, installs, starts and stops modules, whichever they are. It knows files, processes and the
+//! text of src/module_api.rs, but not what any module does. No network until the user asks for it.
+use crate::catalog_refresh::{refresh, Found};
+use crate::module_api::{greeting, valid_id, Card, Listing, Output, Request, Status, View, MAX_LINE};
+use crate::module_catalog::{parse, Entry, MAX_BYTES};
 use crate::module_download::{download, sha256_file};
-use crate::settings::{ModuleKind, Settings};
-use crate::tui::{CatalogView, ModuleStatus, ModuleView};
-use crate::catalog_refresh;
-use std::{fs, io::{Read, BufReader}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{Arc, Mutex}, thread, time::{Duration, Instant}};
-use std::os::windows::{fs::{MetadataExt,OpenOptionsExt},process::CommandExt};
-const REPARSE: u32=0x400;
-const SHARE_READ: u32=1;
-const NO_WINDOW: u32=0x0800_0000;
-const POLL: Duration=Duration::from_millis(250);
-const MAX_LINE: usize=128;
-#[cfg(feature="module-preview")]
-fn pin(kind:ModuleKind)->Option<&'static str>{
-    let p=match kind {ModuleKind::Disk=>option_env!("TASKMON_DISK_SHA256"),ModuleKind::Network=>option_env!("TASKMON_NETWORK_SHA256")};
-    p.filter(|p|p.len()==64&&p.bytes().all(|c|c.is_ascii_hexdigit()))
+use crate::settings::{Extras, Lang};
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::windows::{fs::{MetadataExt, OpenOptionsExt}, process::CommandExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const REPARSE: u32 = 0x400;
+const SHARE_READ: u32 = 1;
+const NO_WINDOW: u32 = 0x0800_0000;
+const POLL: Duration = Duration::from_millis(250);
+/// Time a module has to introduce itself.
+const GREETING: Duration = Duration::from_secs(8);
+/// After this long without a word, its data is no longer shown as current.
+const SILENCE: Duration = Duration::from_secs(5);
+/// Time a module has to undo what it did.
+const GOODBYE: Duration = Duration::from_millis(1000);
+const ACTION: Duration = Duration::from_secs(180);
+const MAX_MODULES: usize = 64;
+
+fn ordinary_dir(path: &Path) -> bool { fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && m.file_attributes() & REPARSE == 0) }
+fn ordinary_file(path: &Path) -> bool { fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.file_attributes() & REPARSE == 0) }
+fn exe_path(dir: &Path, id: &str) -> PathBuf { dir.join(format!("taskmon-module-{id}.exe")) }
+fn card_path(dir: &Path, id: &str) -> PathBuf { dir.join(format!("{id}.catalog")) }
+fn id_of(file: &str) -> Option<&str> {
+    let id = file.strip_suffix(".catalog").or_else(|| local_id(file))?;
+    valid_id(id).then_some(id)
 }
-fn asset(kind:ModuleKind)->String{
-    #[cfg(feature="module-preview")] {format!("taskmon-module-{}-v0.5.0-windows-x64.exe",kind.id())}
-    #[cfg(not(feature="module-preview"))] {format!("taskmon-module-{}.exe",kind.id())}
+fn local_id(file: &str) -> Option<&str> { file.strip_prefix("taskmon-module-")?.strip_suffix(".exe").filter(|id| valid_id(id)) }
+fn ids_in(dir: &Path, id: fn(&str) -> Option<&str>) -> Vec<String> {
+    let Ok(files) = fs::read_dir(dir) else { return Vec::new() };
+    let mut ids: Vec<String> = files.flatten().filter_map(|f| id(f.file_name().to_str()?).map(str::to_owned)).collect();
+    ids.sort_unstable(); ids.dedup(); ids.truncate(MAX_MODULES);
+    ids
 }
-fn catalog_path(kind:ModuleKind,dir:&Path)->PathBuf{dir.join(format!("{}.catalog",kind.id()))}
-fn expected_for(kind:ModuleKind,dir:&Path)->Option<String>{
-    #[cfg(feature="module-preview")] {let _=dir;pin(kind).map(str::to_owned)}
-    #[cfg(not(feature="module-preview"))] {
-        let catalog=catalog_path(kind,dir);if !ordinary_dir(dir)||!ordinary_file(&catalog){return None}
-        let mut bytes=Vec::new();fs::File::open(catalog).ok()?.take(513).read_to_end(&mut bytes).ok()?;
-        crate::module_catalog::parse(kind.id(),&bytes).ok().map(|c|c.hash)
-    }
+/// The installed module, if its card is authentic and the file is the one it describes.
+fn inspect(dir: &Path, id: &str) -> Option<Entry> {
+    let (exe, card) = (exe_path(dir, id), card_path(dir, id));
+    if !ordinary_dir(dir) || !ordinary_file(&exe) || !ordinary_file(&card) { return None; }
+    let mut bytes = Vec::new();
+    fs::File::open(card).ok()?.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    let entry = parse(id, &bytes).ok()?;
+    sha256_file(&exe).is_ok_and(|h| h == entry.hash).then_some(entry)
 }
-#[cfg(feature="module-preview")]
-fn url(kind:ModuleKind)->String{
-    #[cfg(feature="module-preview")] {format!("http://127.0.0.1:4399/{}",asset(kind))}
-    #[cfg(not(feature="module-preview"))] {format!("https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/download/v{}/{}",env!("CARGO_PKG_VERSION"),asset(kind))}
+fn newer(a: &str, b: &str) -> bool {
+    let parts = |v: &str| v.split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    parts(a) > parts(b)
 }
-fn ordinary_dir(path:&Path)->bool{fs::symlink_metadata(path).is_ok_and(|m|m.is_dir()&&m.file_attributes()&REPARSE==0)}
-fn ordinary_file(path:&Path)->bool{fs::symlink_metadata(path).is_ok_and(|m|m.is_file()&&m.file_attributes()&REPARSE==0)}
-fn verified(path:&Path,expected:&str)->bool{path.parent().is_some_and(ordinary_dir)&&ordinary_file(path)&&sha256_file(path).is_ok_and(|h|h.eq_ignore_ascii_case(expected))}
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Reading { Waiting, Sample(Option<(u64,u64)>,Instant), Bad, Ended }
-fn parse(kind:ModuleKind,line:&str)->Result<Option<(u64,u64)>,()>{
-    let mut parts=line.split_ascii_whitespace();if parts.next()!=Some(kind.id()){return Err(())}
-    let first=parts.next().ok_or(())?;
-    if first=="unavailable"&&parts.next().is_none(){return Ok(None)}
-    let a=first.parse::<u64>().map_err(|_|())?;let b=parts.next().ok_or(())?.parse::<u64>().map_err(|_|())?;
-    if parts.next().is_some(){return Err(())} Ok(Some((a,b)))
+/// Downloads next to the final place and replaces the old files only when everything is right.
+fn install(dir: &Path, entry: &Entry, progress: impl FnMut(u64, Option<u64>)) -> Result<(), String> {
+    if !dir.exists() { fs::create_dir(dir).map_err(|e| e.to_string())?; }
+    if !ordinary_dir(dir) { return Err("Invalid module folder".into()); }
+    let (exe, card) = (exe_path(dir, &entry.card.id), card_path(dir, &entry.card.id));
+    let (new_exe, new_card) = (exe.with_extension("new"), card.with_extension("new"));
+    for path in [&new_exe, &new_card] { let _ = fs::remove_file(path); }
+    let result = download(&entry.url(), &new_exe, &entry.hash, progress).and_then(|()| {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&new_card).map_err(|e| e.to_string())?;
+        file.write_all(&entry.bytes).and_then(|()| file.sync_all()).map_err(|e| e.to_string())?;
+        drop(file);
+        // If it stops between the two, the file does not match its card and is not started.
+        fs::rename(&new_exe, &exe).and_then(|()| fs::rename(&new_card, &card)).map_err(|e| e.to_string())
+    });
+    if result.is_err() { for path in [&new_exe, &new_card] { let _ = fs::remove_file(path); } }
+    result
 }
-fn write_reading(slot:&Mutex<Reading>,v:Reading){if let Ok(mut r)=slot.lock(){*r=v;}}
-fn reader(kind:ModuleKind,mut input:impl Read,slot:Arc<Mutex<Reading>>){
-    let mut buf=[0u8;MAX_LINE];let mut line=Vec::with_capacity(MAX_LINE);let mut hello=false;
-    loop{ match input.read(&mut buf){Ok(0)|Err(_)=>{write_reading(&slot,Reading::Ended);return},Ok(n)=>{
-        for &b in &buf[..n]{ if b==b'\n'{
-            let Ok(s)=std::str::from_utf8(&line) else {write_reading(&slot,Reading::Bad);return};
-            if !hello {if s.trim_end_matches('\r')!=format!("TASKMON/1 {}",kind.id()){write_reading(&slot,Reading::Bad);return}hello=true;}
-            else {match parse(kind,s){Ok(v)=>write_reading(&slot,Reading::Sample(v,Instant::now())),Err(_)=>{write_reading(&slot,Reading::Bad);return}}}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Voice { Waiting, Heard(Instant), Bad, Ended }
+struct Talk { output: Output, voice: Voice, lines: u64 }
+/// Reads the output of a module until it ends or breaks the format.
+fn listen(id: &str, mut input: impl Read, talk: &Mutex<Talk>) {
+    let (mut chunk, mut line, mut hello) = ([0u8; 512], Vec::with_capacity(MAX_LINE), false);
+    let end = |voice| if let Ok(mut t) = talk.lock() { t.voice = voice; };
+    loop {
+        let count = match input.read(&mut chunk) { Ok(0) | Err(_) => return end(Voice::Ended), Ok(n) => n };
+        for &byte in &chunk[..count] {
+            if byte != b'\n' {
+                if line.len() >= MAX_LINE { return end(Voice::Bad); }
+                line.push(byte);
+                continue;
+            }
+            let Ok(text) = std::str::from_utf8(&line) else { return end(Voice::Bad) };
+            let text = text.trim_end_matches('\r');
+            let Ok(mut t) = talk.lock() else { return };
+            let right = if hello { t.output.read(text) } else { greeting(text, id) };
+            hello = true;
+            if !right { t.voice = Voice::Bad; return; }
+            t.voice = Voice::Heard(Instant::now());
+            t.lines += 1;
+            drop(t);
             line.clear();
-        }else{if line.len()>=MAX_LINE{write_reading(&slot,Reading::Bad);return}line.push(b)}}
-    }}}
-}
-struct Running{child:Child,reading:Arc<Mutex<Reading>>,started:Instant}
-impl Drop for Running{fn drop(&mut self){let _=self.child.kill();let _=self.child.wait();}}
-struct Slot{kind:ModuleKind,path:PathBuf,expected:Option<String>,installed:bool,state:ModuleView,download:Option<Arc<Mutex<ModuleStatus>>>,running:Option<Running>,paused:bool,paused_active:bool}
-impl Slot{
-    fn new(kind:ModuleKind,dir:&Path)->Self{
-        let path=dir.join(asset(kind));let expected=if path.is_absolute(){expected_for(kind,dir)}else{None};
-        let state=if !path.is_absolute() || (dir.exists()&&!ordinary_dir(dir)){ModuleStatus::Invalid}
-        else {match fs::symlink_metadata(&path){
-            Ok(_)=>if expected.as_deref().is_some_and(|h|verified(&path,h)){ModuleStatus::Installed}else{ModuleStatus::Invalid},
-            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>if catalog_path(kind,dir).exists(){ModuleStatus::Invalid}else{ModuleStatus::Available},
-            Err(_)=>ModuleStatus::Invalid
-        }};
-        Self{kind,path,expected,installed:state==ModuleStatus::Installed,state:ModuleView::new(state),download:None,running:None,paused:false,paused_active:false}
+        }
     }
-    fn status(&mut self,state:ModuleStatus){self.state=ModuleView::new(state)}
-    fn download(&mut self){
-        let Some(dir)=self.path.parent()else{return};
-        if !dir.exists()&&fs::create_dir(dir).is_err(){self.status(ModuleStatus::Failed);return}
-        if !ordinary_dir(dir)||self.path.exists(){self.status(ModuleStatus::Invalid);return}
-        let progress=Arc::new(Mutex::new(ModuleStatus::Downloading{received:0,total:None}));let writer=progress.clone();let path=self.path.clone();let kind=self.kind;
-        self.download=Some(progress);self.status(ModuleStatus::Downloading{received:0,total:None});
-        let result=thread::Builder::new().name("module-download".into()).spawn(move||{
-            let progress=|received,total:Option<u64>|{if let Ok(mut s)=writer.lock(){*s=if total.is_some_and(|t|t>0&&received>=t){ModuleStatus::Installing}else{ModuleStatus::Downloading{received,total}}}};
-            #[cfg(feature="module-preview")]
-            let outcome=pin(kind).ok_or("Missing preview pin".to_string()).and_then(|expected|download(&url(kind),&path,expected,progress));
-            #[cfg(not(feature="module-preview"))]
-            let outcome=(|| {
-                let bytes=crate::module_download::fetch_catalog(kind.id())?;
-                let catalog=crate::module_catalog::parse(kind.id(),&bytes)?;
-                download(&catalog.url,&path,&catalog.hash,progress)?;
-                let dest=catalog_path(kind,path.parent().ok_or("Missing parent")?);
-                use std::io::Write;
-                let mut file=fs::OpenOptions::new().write(true).create_new(true).share_mode(0).open(&dest).map_err(|e|e.to_string())?;
-                file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(|e|e.to_string())
-            })();
-            let final_status=if outcome.is_ok(){ModuleStatus::Installed}else if path.exists(){ModuleStatus::Invalid}else{ModuleStatus::Failed};
-            if let Ok(mut s)=writer.lock(){*s=final_status;}
+}
+struct Running { child: Child, talk: Arc<Mutex<Talk>>, started: Instant, seen: u64 }
+impl Running {
+    fn start(id: &str, path: &Path, args: &[String]) -> Option<Self> {
+        let mut command = Command::new(path);
+        command.args(args).current_dir(path.parent()?).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).env_clear().creation_flags(NO_WINDOW);
+        // Windows needs the first two to find its own libraries; the rest only say which terminal this is.
+        // Nothing else from the user's environment is passed on.
+        for name in ["SystemRoot", "WINDIR", "WT_SESSION", "WT_PROFILE_ID", "TERM_PROGRAM"] { if let Some(value) = std::env::var_os(name) { command.env(name, value); } }
+        let mut child = command.spawn().ok()?;
+        let talk = Arc::new(Mutex::new(Talk { output: Output::default(), voice: Voice::Waiting, lines: 0 }));
+        // From here on, dropping it also ends the process.
+        let pipe = child.stdout.take();
+        let running = Self { child, talk: Arc::clone(&talk), started: Instant::now(), seen: 0 };
+        let (pipe, id) = (pipe?, id.to_owned());
+        thread::Builder::new().name("module-output".into()).spawn(move || listen(&id, pipe, &talk)).ok()?;
+        Some(running)
+    }
+    /// What is new since the last call, and how it is doing.
+    fn news(&mut self) -> (Option<Output>, Voice) {
+        let Ok(t) = self.talk.lock() else { return (None, Voice::Bad) };
+        // Just started, it is still introducing itself: its rows would come and go if they were shown one by one.
+        let settling = matches!(t.voice, Voice::Heard(at) if at.elapsed() < Duration::from_millis(50)) && self.started.elapsed() < Duration::from_secs(2);
+        let output = (t.lines != self.seen && !settling).then(|| t.output.clone());
+        if output.is_some() { self.seen = t.lines; }
+        (output, t.voice)
+    }
+}
+impl Drop for Running {
+    /// Closing its input is the signal to end, so a module can undo what it did. If it takes long, it is ended.
+    /// Windows closes it too if this program disappears.
+    fn drop(&mut self) {
+        drop(self.child.stdin.take());
+        let limit = Instant::now() + GOODBYE;
+        while Instant::now() < limit {
+            if self.child.try_wait().is_ok_and(|s| s.is_some()) { return; }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+enum Job { Working(Status), Done(bool) }
+struct Slot {
+    card: Card,
+    path: PathBuf,
+    local: bool,
+    /// SHA-256 of the installed file, from its signed card.
+    hash: Option<String>,
+    listed: Option<Entry>,
+    status: Status,
+    /// It should be running: also while paused, updating or doing an action.
+    wanted: bool,
+    /// The user has just turned it on: only then may it ask for a new window.
+    fresh: bool,
+    output: Output,
+    /// Chosen settings.
+    options: BTreeMap<String, String>,
+    /// Result of the last action. It stays until the next one.
+    note: String,
+    job: Option<Arc<Mutex<Job>>>,
+    running: Option<Running>,
+    action: Option<Running>,
+}
+impl Slot {
+    fn new(card: Card, path: PathBuf, status: Status) -> Self {
+        Self { card, path, local: false, hash: None, listed: None, status, wanted: false, fresh: false, output: Output::default(), options: BTreeMap::new(), note: String::new(), job: None, running: None, action: None }
+    }
+    fn installed(dir: &Path, id: &str) -> Self {
+        let mut slot = Self::new(Card::unknown(id), exe_path(dir, id), Status::Invalid);
+        slot.inspect(dir);
+        slot
+    }
+    fn inspect(&mut self, dir: &Path) {
+        match inspect(dir, &self.card.id) {
+            Some(entry) => { self.card = entry.card; self.hash = Some(entry.hash); self.status = Status::Off; }
+            None => { self.hash = None; self.status = if self.path.exists() || card_path(dir, &self.card.id).exists() { Status::Invalid } else { Status::Failed }; }
+        }
+    }
+    fn update(&self) -> Option<&Entry> { self.listed.as_ref().filter(|e| self.hash.is_some() && !self.local && newer(&e.card.version, &self.card.version)) }
+    fn ready(&self) -> bool { matches!(self.status, Status::Off | Status::On) }
+    fn view(&self) -> View {
+        let (mut card, mut output) = (self.card.clone(), self.output.clone());
+        // The signed card wins. A local module introduces itself.
+        if self.local { if let Some(name) = output.name.take() { card.name = name; } if let Some(about) = output.about.take() { card.about = about; } }
+        if !self.note.is_empty() { output.note.clone_from(&self.note); }
+        let chosen = output.options.iter().map(|o| self.options.get(&o.key).and_then(|v| o.values.iter().position(|x| x.0 == *v)).unwrap_or(0)).collect();
+        View { chosen, card, status: self.status, local: self.local, update: self.update().map(|e| e.card.version.clone()), output }
+    }
+    /// `what`: "run", "off" or "do" and an action. The rest is the same for all.
+    fn launch(&mut self, what: &[&str], context: &[String; 4]) -> Option<Running> {
+        if !ordinary_file(&self.path) { self.status = Status::Invalid; return None; }
+        // Nobody can change the file between the check and the start.
+        let _guard = OpenOptions::new().read(true).share_mode(SHARE_READ).open(&self.path).ok()?;
+        if !self.local && !self.hash.as_ref().is_some_and(|h| sha256_file(&self.path).is_ok_and(|x| x == *h)) { self.status = Status::Invalid; return None; }
+        let mut args: Vec<String> = what.iter().map(|s| s.to_string()).chain(context.iter().cloned()).collect();
+        for (key, value) in &self.options { args.extend(["--option".into(), format!("{key}={value}")]); }
+        Running::start(&self.card.id, &self.path, &args)
+    }
+    fn start(&mut self, context: &[String; 4]) {
+        self.running = None; // the previous one ends before the new one starts
+        self.running = self.launch(&["run"], context);
+        if self.running.is_some() { self.status = Status::On; } else if self.status != Status::Invalid { self.status = Status::Failed; }
+    }
+    fn stop(&mut self) {
+        (self.running, self.action, self.wanted) = (None, None, false);
+        self.output = Output { name: self.output.name.take(), about: self.output.about.take(), ..Output::default() };
+        self.note.clear();
+        if self.ready() { self.status = Status::Off; }
+    }
+    fn install(&mut self, dir: &Path) -> bool {
+        let Some(entry) = self.listed.clone() else { return false };
+        (self.running, self.action) = (None, None);
+        self.status = Status::Downloading { received: 0, total: None };
+        let job = Arc::new(Mutex::new(Job::Working(self.status)));
+        let (writer, dir) = (Arc::clone(&job), dir.to_path_buf());
+        let started = thread::Builder::new().name("module-download".into()).spawn(move || {
+            let tell = |j| if let Ok(mut slot) = writer.lock() { *slot = j; };
+            let result = install(&dir, &entry, |received, total| tell(Job::Working(if total.is_some_and(|t| received >= t) { Status::Installing } else { Status::Downloading { received, total } })));
+            tell(Job::Done(result.is_ok()));
         });
-        if result.is_err(){self.download=None;self.status(ModuleStatus::Failed)}
+        if started.is_ok() { self.job = Some(job); } else { self.status = Status::Failed; }
+        true
     }
-    fn start(&mut self)->bool{
-        if self.paused{
-            self.paused_active=true;self.status(ModuleStatus::Active);return true
+    /// True if something the panel shows has changed.
+    fn poll(&mut self, dir: &Path, now: Instant, paused: bool, context: &[String; 4]) -> bool {
+        if let Some(job) = self.job.clone() {
+            let Ok(state) = job.lock() else { return false };
+            match *state {
+                Job::Working(status) => { let changed = self.status != status; self.status = status; return changed; }
+                Job::Done(right) => {
+                    self.job = None;
+                    self.inspect(dir);
+                    if !right { self.note = if self.status == Status::Off { say(context, "Update failed", "No se pudo actualizar") } else { say(context, "Download failed", "No se pudo descargar") }; }
+                    if self.wanted && self.status == Status::Off { if paused { self.status = Status::On; } else { self.start(context); } }
+                    return true;
+                }
+            }
         }
-        let Some(expected)=self.expected.as_deref() else{return false};
-        if !ordinary_file(&self.path){self.installed=false;self.status(ModuleStatus::Invalid);return false}
-        // Deny mutation/deletion while rechecking and launching; executable path is fixed under the owned modules directory.
-        let Ok(_guard)=fs::OpenOptions::new().read(true).share_mode(SHARE_READ).open(&self.path) else{self.status(ModuleStatus::Failed);return false};
-        if !verified(&self.path,expected){self.installed=false;self.status(ModuleStatus::Invalid);return false}
-        let mut command=Command::new(&self.path);
-        command.current_dir(self.path.parent().unwrap()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).env_clear().creation_flags(NO_WINDOW);
-        // PDH needs the Windows system directories to locate its counter providers. Do not inherit credentials, PATH or other application variables.
-        for name in ["SystemRoot","WINDIR"] { if let Some(value)=std::env::var_os(name){command.env(name,value);} }
-        let spawn=command.spawn();
-        let Ok(mut child)=spawn else{self.status(ModuleStatus::Failed);return false};
-        let Some(pipe)=child.stdout.take() else{let _=child.kill();let _=child.wait();self.status(ModuleStatus::Failed);return false};
-        let reading=Arc::new(Mutex::new(Reading::Waiting));let dst=reading.clone();let kind=self.kind;
-        if thread::Builder::new().name("module-output".into()).spawn(move||reader(kind,BufReader::new(pipe),dst)).is_err(){let _=child.kill();let _=child.wait();self.status(ModuleStatus::Failed);return false}
-        self.running=Some(Running{child,reading,started:Instant::now()});self.status(ModuleStatus::Active);true
-    }
-    fn stop(&mut self){self.running=None;self.paused_active=false;self.status(ModuleStatus::Installed)}
-    fn set_paused(&mut self,paused:bool){
-        if self.paused==paused{return}
-        self.paused=paused;
-        if paused{
-            self.paused_active=self.running.is_some();
-            self.running=None; // drops only our own module, keeping the last displayed rate
-        }else if self.paused_active{
-            self.paused_active=false;self.start();
+        if let Some(action) = &mut self.action {
+            let (output, voice) = action.news();
+            let mut changed = false;
+            if let Some(o) = output { if o.reopen { self.output.reopen = true; self.fresh = true; } if !o.note.is_empty() { self.note = o.note; changed = true; } }
+            let late = now.saturating_duration_since(action.started) > ACTION;
+            if late || matches!(voice, Voice::Ended | Voice::Bad) {
+                self.action = None;
+                if late || voice == Voice::Bad { self.note = say(context, "It did not work", "No ha funcionado"); }
+                if self.fresh && self.output.reopen { return true; }
+                // It starts again to notice what the action has changed.
+                if self.wanted && !paused { self.start(context); }
+                return true;
+            }
+            return changed;
         }
-    }
-    fn active(&self)->bool{self.paused_active||self.running.is_some()}
-    fn remove(&mut self)->Option<bool>{
-        if self.download.is_some(){return None}
-        let dir=self.path.parent()?;
-        if !ordinary_dir(dir){return None}
-        let descriptor=catalog_path(self.kind,dir);
-        for path in [&self.path,&descriptor] {
-            if fs::symlink_metadata(path).is_ok()&&!ordinary_file(path){return None}
+        let Some(running) = &mut self.running else { return false };
+        let (output, voice) = running.news();
+        let mut changed = output.is_some();
+        if let Some(output) = output { self.output = output; }
+        match voice {
+            Voice::Ended if self.output.keep => { self.running = None; }
+            Voice::Ended | Voice::Bad => { self.fail(); changed = true; }
+            Voice::Waiting if now.saturating_duration_since(running.started) > GREETING => { self.fail(); changed = true; }
+            Voice::Heard(at) if !self.output.keep && now.saturating_duration_since(at) > SILENCE => {
+                for d in self.output.data.iter_mut().flatten() { if d.value != "--" { d.value = "--".into(); d.level = None; changed = true; } }
+                for g in self.output.graphs.iter_mut().flatten() { if g.value != "--" { g.value = "--".into(); g.level = 0.0; changed = true; } }
+            }
+            _ => {}
         }
-        self.running=None;self.paused_active=false;
-        for path in [self.path.clone(),descriptor]{
-            if let Err(e)=fs::remove_file(path){if e.kind()!=std::io::ErrorKind::NotFound{self.installed=false;self.status(ModuleStatus::Invalid);return Some(false)}}
-        }
-        self.expected=None;self.installed=false;self.status(ModuleStatus::Available);Some(false)
+        changed
     }
-    fn request(&mut self)->Option<bool>{
-        if self.download.is_some(){return None}
-        if self.active(){self.stop();return Some(false)}
-        if self.installed{return Some(self.start())}
-        if matches!(self.state.status,ModuleStatus::Available|ModuleStatus::Failed){self.download();}
-        None
+    /// Lets it undo what outlives this program, if it said it would need to.
+    fn off(&mut self, context: &[String; 4]) {
+        let undo = self.output.undo;
+        self.stop();
+        if undo { self.action = self.launch(&["off"], context); }
     }
-    fn poll(&mut self,now:Instant)->bool{
-        if let Some(job)=self.download.as_ref(){
-            let next=job.try_lock().ok().map(|s|*s);
-            if let Some(next)=next { if matches!(next,ModuleStatus::Installed|ModuleStatus::Failed|ModuleStatus::Invalid){self.installed=next==ModuleStatus::Installed; if self.installed {self.expected=self.path.parent().and_then(|dir|expected_for(self.kind,dir));if self.expected.is_none(){self.installed=false;self.status(ModuleStatus::Invalid);self.download=None;return false}}self.download=None;}self.status(next);if next==ModuleStatus::Installed&&self.installed{self.start();} }
-        }
-        let Some(run)=self.running.as_mut()else{return false};
-        let reading=run.reading.try_lock().ok().map(|r|*r);
-        let ended=run.child.try_wait().is_ok_and(|s|s.is_some())||matches!(reading,Some(Reading::Bad|Reading::Ended))||matches!(reading,Some(Reading::Waiting))&&now.saturating_duration_since(run.started)>Duration::from_secs(8);
-        if ended {self.running=None;self.status(ModuleStatus::Failed);return true}
-        self.state.rate=match reading{Some(Reading::Sample(v,t)) if now.saturating_duration_since(t)<=Duration::from_secs(3)=>v,Some(_)=>None,None=>self.state.rate};false
-    }
+    fn fail(&mut self) { self.stop(); self.status = Status::Failed; }
 }
-pub struct Host { slots:[Slot;2],next_poll:Instant,catalog:CatalogView,catalog_job:Option<Arc<Mutex<Option<Result<catalog_refresh::RefreshResult,String>>>>> }
+
+pub struct Host {
+    slots: Vec<Slot>,
+    dir: PathBuf,
+    next_poll: Instant,
+    paused: bool,
+    /// Words given to every module: language of the panel and process that shows it.
+    context: [String; 4],
+    pub listing: Listing,
+    listing_job: Option<Arc<Mutex<Option<Result<Found, String>>>>>,
+    changed: bool,
+}
 impl Host {
-    pub fn new(settings:&Settings)->Self{
-        let dir=std::env::current_exe().ok().and_then(|p|p.parent().map(|p|p.join("modules"))).unwrap_or_else(||PathBuf::from("invalid-module-root"));
-        let mut slots=ModuleKind::ALL.map(|kind|Slot::new(kind,&dir));
-        for slot in &mut slots{if slot.installed&&settings.module_active(slot.kind){slot.start();}}
-        Self{slots,next_poll:Instant::now(),catalog:CatalogView::Idle,catalog_job:None}
-    }
-    pub fn views(&self)->[ModuleView;2]{[self.slots[0].state,self.slots[1].state]}
-    pub fn active(&self,kind:ModuleKind)->bool{self.slots[kind.index()].active()}
-    pub fn set_paused(&mut self,paused:bool){for slot in &mut self.slots{slot.set_paused(paused);}}
-    pub fn request(&mut self,kind:ModuleKind)->Option<bool>{self.slots[kind.index()].request()}
-    pub fn remove(&mut self,kind:ModuleKind)->Option<bool>{self.slots[kind.index()].remove()}
-    pub fn catalog_view(&self)->CatalogView{self.catalog.clone()}
-    pub fn refresh_catalog(&mut self){
-        if self.catalog_job.is_some(){return}
-        let installed=std::array::from_fn(|i|if self.slots[i].installed{self.slots[i].expected.clone()}else{None});
-        let job=Arc::new(Mutex::new(None));let writer=job.clone();self.catalog=CatalogView::Checking;
-        if thread::Builder::new().name("catalog-refresh".into()).spawn(move||{
-            let result=catalog_refresh::refresh(installed);
-            if let Ok(mut slot)=writer.lock(){*slot=Some(result);}
-        }).is_ok(){self.catalog_job=Some(job)}else{self.catalog=CatalogView::Failed}
-    }
-    pub fn poll(&mut self,now:Instant)->[bool;2]{
-        if now<self.next_poll{return [false;2]}self.next_poll=now+POLL;
-        let result=self.catalog_job.as_ref().and_then(|job|job.try_lock().ok()?.take());
-        if let Some(result)=result{
-            self.catalog_job=None;
-            self.catalog=match result{
-                Ok(r)=>CatalogView::Ready{verified:r.verified,updates:r.updates,new_kinds:r.new_kinds},
-                Err(_)=>CatalogView::Failed
-            };
+    /// `local`: folder of unsigned modules, only for trying them out.
+    pub fn new(extras: &Extras, lang: Lang, local: Option<&Path>) -> Self {
+        let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.join("modules"))).unwrap_or_default();
+        let mut slots = Vec::new();
+        for id in local.map(|l| ids_in(l, local_id)).unwrap_or_default() {
+            let mut slot = Slot::new(Card::unknown(&id), exe_path(local.unwrap(), &id), Status::Off);
+            (slot.local, slot.wanted) = (true, true);
+            slots.push(slot);
         }
-        [self.slots[0].poll(now),self.slots[1].poll(now)]
+        if ordinary_dir(&dir) {
+            for id in ids_in(&dir, id_of) {
+                if slots.iter().any(|s: &Slot| s.card.id == id) { continue; }
+                let mut slot = Slot::installed(&dir, &id);
+                slot.wanted = extras.on.contains(&id);
+                slot.options = extras.options.iter().filter(|((module, _), _)| *module == id).map(|((_, key), value)| (key.clone(), value.clone())).collect();
+                slots.push(slot);
+            }
+        }
+        let context = ["--lang".into(), code(lang).into(), "--host".into(), std::process::id().to_string()];
+        let mut host = Self { slots, dir, next_poll: Instant::now(), paused: false, context, listing: Listing::Idle, listing_job: None, changed: true };
+        for slot in &mut host.slots { if slot.wanted && slot.status == Status::Off { slot.start(&host.context); } }
+        host
+    }
+    /// Modules to start next time. Local ones are only for this run.
+    pub fn on(&self) -> Vec<String> {
+        let mut ids: Vec<_> = self.slots.iter().filter(|s| s.wanted && !s.local).map(|s| s.card.id.clone()).collect();
+        ids.sort_unstable();
+        ids
+    }
+    /// Settings to keep, also only of the installed ones.
+    pub fn options(&self) -> BTreeMap<(String, String), String> {
+        self.slots.iter().filter(|s| !s.local).flat_map(|s| s.options.iter().map(|(k, v)| ((s.card.id.clone(), k.clone()), v.clone()))).collect()
+    }
+    /// The modules, if anything has changed since the last call.
+    pub fn views(&mut self) -> Option<Vec<View>> { std::mem::take(&mut self.changed).then(|| self.slots.iter().map(Slot::view).collect()) }
+    /// True once if a module that the user has just turned on, or one of its actions, needs a new window.
+    pub fn reopen(&mut self) -> bool {
+        self.slots.iter_mut().any(|s| { let asked = s.fresh && s.output.reopen; if asked { s.fresh = false; } asked })
+    }
+    pub fn set_paused(&mut self, paused: bool) {
+        if self.paused == paused { return; }
+        self.paused = paused;
+        for slot in &mut self.slots {
+            // What it last said stays on screen. One that has said everything is not measuring: there is nothing to stop.
+            if slot.output.keep && slot.running.is_some() { continue; }
+            if paused { slot.running = None; } else if slot.wanted && slot.action.is_none() && slot.ready() { slot.start(&self.context); }
+        }
+        self.changed = true;
+    }
+    pub fn set_lang(&mut self, lang: Lang) {
+        if self.context[1] == code(lang) { return; }
+        self.context[1] = code(lang).into();
+        if !self.paused { for slot in &mut self.slots { if slot.wanted && slot.action.is_none() && slot.ready() { slot.start(&self.context); } } }
+        self.changed = true;
+    }
+    pub fn request(&mut self, request: Request) {
+        self.changed = true;
+        let id = match &request {
+            Request::List => return self.ask_for_list(),
+            Request::Toggle(id) | Request::Update(id) | Request::Remove(id) | Request::Act(id, _) | Request::Set(id, ..) => id,
+        };
+        let Some(i) = self.slots.iter().position(|s| s.card.id == *id) else { return };
+        let slot = &mut self.slots[i];
+        if slot.job.is_some() { return; }
+        match request {
+            Request::Toggle(_) => match slot.status {
+                Status::On => slot.off(&self.context),
+                // Still undoing the last time: it starts when that ends.
+                Status::Off if slot.action.is_some() => { (slot.wanted, slot.fresh) = (true, true); }
+                Status::Off => { (slot.wanted, slot.fresh) = (true, true); if self.paused { slot.status = Status::On; } else { slot.start(&self.context); } }
+                Status::Failed if slot.local || slot.hash.is_some() => { (slot.wanted, slot.fresh) = (true, true); slot.start(&self.context); }
+                // Without a card there is nothing to download yet.
+                _ => { (slot.wanted, slot.fresh) = (true, true); if !slot.install(&self.dir) { self.ask_for_list(); } }
+            },
+            Request::Update(_) => if slot.update().is_some() { slot.install(&self.dir); },
+            Request::Remove(_) => if !slot.local && self.remove(i) { self.forget_unlisted(); },
+            Request::Act(_, key) => if slot.status == Status::On && slot.action.is_none() && slot.output.actions.iter().any(|a| a.key == key) {
+                slot.running = None;
+                slot.note = "...".into();
+                slot.action = slot.launch(&["do", &key], &self.context);
+                if slot.action.is_none() { slot.note = say(&self.context, "It did not work", "No ha funcionado"); slot.start(&self.context); }
+            },
+            // Only values that the module itself offers.
+            Request::Set(_, key, value) => if slot.output.options.iter().any(|o| o.key == key && o.values.iter().any(|v| v.0 == value)) {
+                slot.options.insert(key, value);
+                if slot.wanted && slot.action.is_none() && !self.paused { slot.start(&self.context); }
+            },
+            Request::List => {}
+        }
+    }
+    fn remove(&mut self, i: usize) -> bool {
+        let slot = &mut self.slots[i];
+        let files = [exe_path(&self.dir, &slot.card.id), card_path(&self.dir, &slot.card.id)];
+        // Only plain files inside the folder of the program.
+        if !ordinary_dir(&self.dir) || files.iter().any(|f| fs::symlink_metadata(f).is_ok() && !ordinary_file(f)) { return false; }
+        slot.off(&self.context);
+        // The file cannot be deleted while it is running.
+        let limit = Instant::now() + Duration::from_secs(5);
+        while slot.action.as_mut().is_some_and(|a| a.child.try_wait().is_ok_and(|s| s.is_none())) && Instant::now() < limit { thread::sleep(Duration::from_millis(20)); }
+        slot.stop();
+        for file in files {
+            if fs::remove_file(&file).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound) { slot.hash = None; slot.status = Status::Invalid; return true; }
+        }
+        (slot.hash, slot.status) = (None, Status::Available);
+        slot.options.clear();
+        if let Some(entry) = &slot.listed { slot.card = entry.card.clone(); }
+        true
+    }
+    fn forget_unlisted(&mut self) { self.slots.retain(|s| s.status != Status::Available || s.listed.is_some()); }
+    fn ask_for_list(&mut self) {
+        if self.listing_job.is_some() { return; }
+        let job = Arc::new(Mutex::new(None));
+        let writer = Arc::clone(&job);
+        self.listing = Listing::Checking;
+        let started = thread::Builder::new().name("module-list".into()).spawn(move || { let r = refresh(); if let Ok(mut slot) = writer.lock() { *slot = Some(r); } });
+        if started.is_ok() { self.listing_job = Some(job); } else { self.listing = Listing::Failed; }
+    }
+    fn listed(&mut self, found: Found) {
+        for slot in &mut self.slots { slot.listed = None; }
+        for entry in found.entries {
+            match self.slots.iter_mut().find(|s| s.card.id == entry.card.id) {
+                Some(slot) => {
+                    if slot.hash.is_none() && !slot.local { slot.card = entry.card.clone(); }
+                    slot.listed = Some(entry);
+                }
+                None => if self.slots.len() < MAX_MODULES {
+                    let mut slot = Slot::new(entry.card.clone(), exe_path(&self.dir, &entry.card.id), Status::Available);
+                    slot.listed = Some(entry);
+                    self.slots.push(slot);
+                }
+            }
+        }
+        self.forget_unlisted();
+        self.listing = Listing::Ready { rejected: found.rejected };
+    }
+    pub fn poll(&mut self, now: Instant) {
+        if now < self.next_poll { return; }
+        self.next_poll = now + POLL;
+        if let Some(result) = self.listing_job.as_ref().and_then(|job| job.try_lock().ok()?.take()) {
+            self.listing_job = None;
+            self.changed = true;
+            match result { Ok(found) => self.listed(found), Err(_) => self.listing = Listing::Failed }
+        }
+        for slot in &mut self.slots { if slot.poll(&self.dir, now, self.paused, &self.context) { self.changed = true; } }
     }
 }
-#[cfg(test)] mod tests{use super::*;
-#[test] fn strict_protocol(){assert_eq!(parse(ModuleKind::Disk,"disk 12 34"),Ok(Some((12,34))));assert_eq!(parse(ModuleKind::Network,"network unavailable"),Ok(None));assert!(parse(ModuleKind::Disk,"network 1 2").is_err());assert!(parse(ModuleKind::Disk,"disk 1 2 extra").is_err());assert!(parse(ModuleKind::Disk,"disk -1 2").is_err());}
-#[test] fn child_output_bounded(){let s=Arc::new(Mutex::new(Reading::Waiting));reader(ModuleKind::Disk,&b"wrong\ndisk 1 2\n"[..],s.clone());assert_eq!(*s.lock().unwrap(),Reading::Bad);let data=vec![b'x';MAX_LINE+1];reader(ModuleKind::Disk,&data[..],s.clone());assert_eq!(*s.lock().unwrap(),Reading::Bad);}
+fn say(context: &[String; 4], en: &str, es: &str) -> String { if context[1] == "es" { es } else { en }.into() }
+fn code(lang: Lang) -> &'static str { if lang == Lang::En { "en" } else { "es" } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::module_catalog::tests::{parse_test, CLOCK, CLOCK_NEXT};
+    fn heard(bytes: &[u8]) -> Talk {
+        let talk = Mutex::new(Talk { output: Output::default(), voice: Voice::Waiting, lines: 0 });
+        listen("clock", bytes, &talk);
+        talk.into_inner().unwrap()
+    }
+    #[test] fn a_module_must_introduce_itself_and_respect_the_limits() {
+        let good = heard(b"TASKMON/2 clock\r\ndata 0 Time|10:00\nkeep\n");
+        assert!(good.voice == Voice::Ended && good.output.keep && good.output.data.len() == 1);
+        for bad in [&b"data 0 a|b\n"[..], b"TASKMON/2 other\n", b"TASKMON/1 clock\n", b"TASKMON/2 clock\ndata nine\n", b"TASKMON/2 clock\n\xff\n", &[b'x'; MAX_LINE + 1]] {
+            assert_eq!(heard(bad).voice, Voice::Bad);
+        }
+    }
+    #[test] fn only_what_the_user_has_just_turned_on_may_reopen_the_program() {
+        let mut host = Host { slots: vec![Slot::new(Card::unknown("a"), PathBuf::new(), Status::On)], dir: PathBuf::new(), next_poll: Instant::now(), paused: false, context: Default::default(), listing: Listing::Idle, listing_job: None, changed: false };
+        host.slots[0].output.reopen = true;
+        assert!(!host.reopen(), "it was already on when the program started");
+        host.slots[0].fresh = true;
+        assert!(host.reopen() && !host.reopen());
+    }
+    #[test] fn versions_compare_as_numbers() { assert!(newer("1.10.0", "1.9.9") && !newer("1.0.0", "1.0.0") && !newer("1.0.0", "2.0.0")); }
+    #[test] fn the_list_decides_which_modules_there_are() {
+        let mut host = Host { slots: Vec::new(), dir: PathBuf::from("none"), next_poll: Instant::now(), paused: false, context: Default::default(), listing: Listing::Idle, listing_job: None, changed: false };
+        let found = |bytes: &[u8]| Found { entries: vec![parse_test("clock", bytes).unwrap()], rejected: 1 };
+        host.listed(found(CLOCK));
+        assert_eq!((host.slots.len(), host.slots[0].status, host.listing), (1, Status::Available, Listing::Ready { rejected: 1 }));
+        // Installed: the newer version is offered, and the card shown is still the installed one.
+        host.slots[0].hash = Some("a".repeat(64)); host.slots[0].status = Status::Off;
+        host.listed(found(CLOCK_NEXT));
+        assert_eq!((host.slots[0].view().update.as_deref(), host.slots[0].card.version.as_str()), (Some("1.10.0"), "1.0.0"));
+        // No longer in the list: an installed module stays, an available one goes.
+        host.listed(Found { entries: vec![], rejected: 0 });
+        assert!(host.slots.len() == 1 && host.slots[0].update().is_none());
+        host.slots[0].hash = None; host.slots[0].status = Status::Available;
+        host.listed(Found { entries: vec![], rejected: 0 });
+        assert!(host.slots.is_empty());
+    }
+    #[test] fn only_module_names_are_taken_from_a_folder() {
+        assert_eq!((id_of("disk.catalog"), id_of("taskmon-module-my-font.exe"), local_id("taskmon-module-a.exe")), (Some("disk"), Some("my-font"), Some("a")));
+        for bad in ["taskmon.exe", "disk.new", "Disk.catalog", "taskmon-module-.exe", "taskmon-module-A.exe"] { assert!(id_of(bad).is_none()); }
+        assert!(local_id("disk.catalog").is_none());
+    }
 }

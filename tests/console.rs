@@ -42,8 +42,9 @@ fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
 
 struct Session { process: Process, input: Handle, output: Handle }
 impl Session {
-    fn start(exe: &std::path::Path) -> Self {
-        let mut line = wide(&format!("\"{}\"", exe.display()));
+    fn start(exe: &std::path::Path) -> Self { Self::start_with(exe, "") }
+    fn start_with(exe: &std::path::Path, args: &str) -> Self {
+        let mut line = wide(&format!("\"{}\" {args}", exe.display()));
         // SAFETY: plain structures valid when zeroed; every buffer outlives its call.
         unsafe {
             let mut startup: Startup = std::mem::zeroed();
@@ -142,6 +143,7 @@ extern "system" {
     fn Process32NextW(snapshot:Handle,entry:*mut ProcessEntry)->i32;
 }
 fn module_children(pid:u32)->usize{
+    // SAFETY: a plain structure valid when zeroed; the snapshot is closed after its last use.
     let snap=unsafe{CreateToolhelp32Snapshot(2,0)};
     assert_ne!(snap as isize,-1);let mut entry:ProcessEntry=unsafe{std::mem::zeroed()};entry.size=std::mem::size_of::<ProcessEntry>() as u32;
     let mut count=0;let mut ok=unsafe{Process32FirstW(snap,&mut entry)};
@@ -158,6 +160,10 @@ fn module_children(pid:u32)->usize{
 fn wait_children(pid:u32,want:usize){
     let end=Instant::now()+Duration::from_secs(8);
     while module_children(pid)!=want{assert!(Instant::now()<end,"expected {want} module children");std::thread::sleep(Duration::from_millis(100));}
+}
+/// The example that `cargo test` has just built, next to the program.
+fn example() -> std::path::PathBuf {
+    std::env::var("TASKMON_EXAMPLE").map_or_else(|_| std::path::Path::new(env!("CARGO_BIN_EXE_taskmon")).with_file_name("examples").join("module.exe"), Into::into)
 }
 fn header(rows: &[String]) -> Option<(usize, &String)> { rows.iter().enumerate().find(|(_, r)| r.contains("PROCESS (") && r.contains("PID")) }
 fn column(row: &str, name: &str) -> usize { row[..row.find(name).unwrap()].chars().count() }
@@ -241,99 +247,46 @@ fn keys_mouse_resize_settings_and_ctrl_c() {
     unsafe { SetConsoleCtrlHandler(std::ptr::null(), 1); assert_ne!(GenerateConsoleCtrlEvent(0, 0), 0); }
     s.assert_clean_exit("Ctrl+C as a signal");
     drop(s);
+
+    // A module that this program has never heard of: the example one, from a local folder.
+    let modules = folder.join("mine");
+    std::fs::create_dir(&modules).unwrap();
+    std::fs::copy(example(), modules.join("taskmon-module-hello.exe")).unwrap();
+    std::fs::write(&file, "language = en\r\n").unwrap();
+    let s = Session::start_with(&exe, &format!("--local-modules \"{}\"", modules.display()));
+    s.resize(120, 36);
+    s.wait("the module draws its box", |r| ["HELLO ─", "Running", "Wave"].iter().all(|t| r.iter().any(|l| l.contains(t))) && r[1].contains("CPU") && r[1].contains("Tide"));
+    s.wait("its column, and its fact in the CPU graph", |r| header(r).is_some_and(|(_, h)| h.contains("Hello")) && r.iter().any(|l| l.contains(" hello ─")));
+    let pid = s.process.pid;
+    wait_children(pid, 1);
+    let settings = |s: &Session| { s.key(0x53, b's'.into(), 0); for _ in 0..7 { s.key(0x28, 0, 0x100); } };
+    settings(&s);
+    s.wait("the module is in the settings", |r| r.iter().any(|l| l.contains("Hello (local)") && l.contains("On")) && r.iter().any(|l| l.contains("Say hello")));
+    s.key(0x28, 0, 0x100);
+    s.wait("its setting", |r| r.iter().any(|l| l.contains("Speed") && l.contains("Slow")));
+    s.key(0x27, 0, 0x100);
+    s.wait("its setting changes", |r| r.iter().any(|l| l.contains("Speed") && l.contains("Fast")));
+    wait_children(pid, 1);
+    s.key(0x28, 0, 0x100); s.key(0x0d, 13, 0);
+    s.wait("its action answers", |r| r.iter().any(|l| l.contains("Hello from the module")));
+    wait_children(pid, 1);
+    s.key(0x26, 0, 0x100); s.key(0x26, 0, 0x100); s.key(0x0d, 13, 0);
+    s.wait("it can be turned off", |r| r.iter().all(|l| !l.contains("HELLO") && !l.contains("Say hello")) && r.iter().any(|l| l.contains("Everything undone")));
+    wait_children(pid, 0);
+    s.key(0x0d, 13, 0);
+    s.wait("and on again", |r| r.iter().any(|l| l.contains("Say hello")));
+    wait_children(pid, 1);
+    s.key(0x1b, 0x1b, 0); s.key(0x20, 32, 0);
+    wait_children(pid, 0); // paused
+    s.wait("its last data stays while paused", |r| r[0].contains("PAUSED") && r.iter().any(|l| l.contains("HELLO")));
+    s.key(0x20, 32, 0);
+    wait_children(pid, 1);
+    s.key(0x51, b'q'.into(), 0);
+    s.assert_clean_exit("Q with a module");
+    wait_children(pid, 0);
+    drop(s);
+    assert!(!folder.join("modules").exists(), "local modules install nothing");
     let _ = std::fs::remove_dir_all(&folder);
-    println!("keys, header click, wheel, two sizes, settings file and both kinds of Ctrl+C: ok");
+    println!("keys, header click, wheel, two sizes, settings file, a local module and both kinds of Ctrl+C: ok");
 }
 
-/// Genuine loopback downloads with the preview-only fixed origin; no public asset is needed.
-#[cfg(feature="module-preview")]
-#[test]
-fn real_module_download_and_activation() {
-    use std::{io::{Read,Write},net::TcpListener,sync::{Arc,atomic::{AtomicUsize,Ordering}},thread};
-    let (Ok(exe),Ok(disk),Ok(network))=(std::env::var("TASKMON_EXE"),std::env::var("TASKMON_TEST_DISK"),std::env::var("TASKMON_TEST_NETWORK")) else { eprintln!("Set TASKMON_EXE, TASKMON_TEST_DISK and TASKMON_TEST_NETWORK to the pinned release preview artifacts");return };
-    let disk=std::fs::read(disk).unwrap();let network=std::fs::read(network).unwrap();
-    let disk_name="taskmon-module-disk-v0.5.0-windows-x64.exe";let net_name="taskmon-module-network-v0.5.0-windows-x64.exe";
-    let folder=std::env::temp_dir().join(format!("taskmon-modules-test-{}",std::process::id()));std::fs::create_dir(&folder).unwrap();
-    let local=folder.join("taskmon.exe");std::fs::copy(exe,&local).unwrap();
-    let listener=TcpListener::bind("127.0.0.1:4399").unwrap();listener.set_nonblocking(true).unwrap();
-    let hits=Arc::new(AtomicUsize::new(0));let count=hits.clone();let fixtures=(disk.clone(),network.clone());
-    let server=thread::spawn(move||{
-        let deadline=Instant::now()+Duration::from_secs(90);
-        while count.load(Ordering::Acquire)<2 && Instant::now()<deadline {
-            let Ok((mut stream,_))=listener.accept()else{thread::sleep(Duration::from_millis(20));continue};
-            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();let mut header=Vec::new();let mut b=[0u8;1];
-            while header.len()<8192 && !header.ends_with(b"\r\n\r\n"){if stream.read_exact(&mut b).is_err(){break}header.push(b[0]);}
-            let line=String::from_utf8_lossy(&header); let first=line.lines().next().unwrap_or("");
-            let body=if first.starts_with(&format!("GET /{disk_name} ")){&fixtures.0}else if first.starts_with(&format!("GET /{net_name} ")){&fixtures.1}else{let _=stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");continue};
-            count.fetch_add(1,Ordering::AcqRel);write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
-            for chunk in body.chunks(2048){stream.write_all(chunk).unwrap();stream.flush().unwrap();thread::sleep(Duration::from_millis(18));}
-        }
-        assert_eq!(count.load(Ordering::Acquire),2);
-    });
-    let s=Session::start(&local);for _ in 0..10 {s.resize(120,36);let w=s.info().window;if w.right-w.left>=100{break}thread::sleep(Duration::from_millis(100));}s.wait("first sample",|r|header(r).is_some_and(|(_,h)|!h.contains("PROCESS (0)")));
-    assert_eq!(hits.load(Ordering::Acquire),0);assert!(!folder.join("modules").exists(),"no downloads without a request");
-    let down=||s.key(0x28,0,0x100);let enter=||s.key(0x0d,13,0);let settings=||s.key(0x53,b's'.into(),0);
-    settings();s.wait("modules displayed",|r|r.iter().any(|r|r.contains("MODULES"))&&r.iter().any(|r|r.contains("Disk")&&r.contains("Download")));
-    for _ in 0..7{down();}enter();s.wait("disk progress",|r|r.iter().any(|r|r.contains("Disk")&&r.contains('[')&&r.contains('%')));
-    s.wait("disk installed",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Activate")));assert_eq!(std::fs::read(folder.join("modules").join(disk_name)).unwrap(),disk);
-    enter();s.wait("disk active",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Deactivate")));
-    down();enter();s.wait("network progress",|r|r.iter().any(|r|r.contains("Network")&&r.contains('[')&&r.contains('%')));
-    s.wait("network installed",|r|r.iter().any(|r|r.contains("Network")&&r.contains("Activate")));assert_eq!(std::fs::read(folder.join("modules").join(net_name)).unwrap(),network);
-    enter();s.wait("network active",|r|r.iter().any(|r|r.contains("Network")&&r.contains("Deactivate")));settings();
-    s.wait("real rate strips",|r|r.iter().any(|l|l.contains("DISK")&&l.contains("Read:"))&&r.iter().any(|l|l.contains("NETWORK")&&l.contains("Down:")));
-    settings();for _ in 0..7{down();}enter();s.wait("disk stopped",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Activate")));down();enter();s.wait("network stopped",|r|r.iter().any(|r|r.contains("Network")&&r.contains("Activate")));settings();
-    s.wait("both strips hidden",|r|r.iter().all(|l|!l.contains("DISK")&&!l.contains("NETWORK")));
-    s.key(0x51,b'q'.into(),0);s.assert_clean_exit("module test quit");drop(s);server.join().unwrap();
-    assert!(std::fs::read_to_string(folder.join("taskmon.ini")).unwrap().contains("module_disk = no"));
-    assert!(std::fs::read_to_string(folder.join("taskmon.ini")).unwrap().contains("module_network = no"));
-    // Folder created solely for this test; the local fixture binaries are reproducible.
-    let _=std::fs::remove_dir_all(&folder);
-    println!("no startup downloads; both modules streamed, verified, installed, activated, sampled and disabled");
-}
-
-/// Explicit network-enabled smoke test of actual signed releases and the new UI.
-#[test]
-#[ignore = "requires official module catalog network access"]
-fn public_module_catalog_download(){
-    let exe=std::env::var("TASKMON_EXE").expect("point at production release executable");
-    let dir=std::env::temp_dir().join(format!("taskmon-public-test-{}",std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
-    let local=dir.join("taskmon.exe");std::fs::copy(exe,&local).unwrap();
-    let s=Session::start(&local);
-    for _ in 0..10{s.resize(120,36);let w=s.info().window;if w.right-w.left>=100{break}std::thread::sleep(Duration::from_millis(100));}
-    let down=||s.key(0x28,0,0x100);let enter=||s.key(0x0d,13,0);let settings=||s.key(0x53,b's'.into(),0);
-    s.wait("first sample",|r|header(r).is_some_and(|(_,h)|!h.contains("PROCESS (0)")));
-    assert!(!dir.join("modules").exists());
-    s.mouse(3,3,1,0);s.mouse(3,3,0,0);
-    s.wait("real CPU logical graphs",|r|r.iter().any(|r|r.contains("CPU | DETAIL"))&&r.iter().any(|r|r.contains("Logical processors"))&&r.iter().any(|r|r.contains("CPU 01")));
-    s.key(0x1b,27,0);s.wait("back to processes",|r|header(r).is_some());
-    settings();s.wait("module drawer",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Download"))&&r.iter().any(|r|r.contains("Refresh module list")));
-    for _ in 0..9{down();}enter();
-    s.wait("verified live catalog",|r|r.iter().any(|r|r.contains("2 verified")&&r.contains("No updates")));
-    assert!(!dir.join("modules").exists(),"refresh must not download modules");
-    s.key(0x26,0,0x100);s.key(0x26,0,0x100);enter();
-    s.wait("public disk auto active",|r|r.iter().any(|r|r.contains("Monitor disk")&&r.contains("On")));
-    assert!(dir.join("modules/taskmon-module-disk.exe").is_file());assert!(dir.join("modules/disk.catalog").is_file());
-    down();enter();
-    s.wait("public network auto active",|r|r.iter().any(|r|r.contains("Monitor network")&&r.contains("On")));
-    assert!(dir.join("modules/taskmon-module-network.exe").is_file());assert!(dir.join("modules/network.catalog").is_file());
-    settings();s.wait("real samples",|r|r.iter().any(|l|l.contains("DISK")&&l.contains("Read:"))&&r.iter().any(|l|l.contains("NETWORK")&&l.contains("Down:")));
-    wait_children(s.process.pid,2);
-    s.key(0x20,32,0);wait_children(s.process.pid,0);
-    let paused=s.rows();std::thread::sleep(Duration::from_millis(1100));
-    let now=s.rows();
-    assert_eq!(paused.iter().filter(|l|l.contains("DISK")||l.contains("NETWORK")).collect::<Vec<_>>(),now.iter().filter(|l|l.contains("DISK")||l.contains("NETWORK")).collect::<Vec<_>>());
-    s.key(0x20,32,0);wait_children(s.process.pid,2);
-    s.wait("samples resume",|r|r.iter().any(|l|l.contains("DISK")&&l.contains("Read:"))&&r.iter().any(|l|l.contains("NETWORK")&&l.contains("Down:")));
-    settings();for _ in 0..7{down();}s.key(0x20,32,0);
-    s.wait("disk stopped",|r|r.iter().any(|r|r.contains("Monitor disk")&&r.contains("Off")));
-    enter();s.wait("disk restarted",|r|r.iter().any(|r|r.contains("Monitor disk")&&r.contains("On")));
-    s.key(0x2e,0,0x100);
-    s.wait("disk uninstalled",|r|r.iter().any(|r|r.contains("Disk")&&r.contains("Download")));
-    assert!(!dir.join("modules/taskmon-module-disk.exe").exists());assert!(!dir.join("modules/disk.catalog").exists());
-    s.key(0x26,0,0x100);s.key(0x58,b'x'.into(),0);
-    s.wait("network uninstalled",|r|r.iter().any(|r|r.contains("Network")&&r.contains("Download")));
-    assert!(!dir.join("modules/taskmon-module-network.exe").exists());assert!(!dir.join("modules/network.catalog").exists());
-    s.key(0x51,b'q'.into(),0);s.assert_clean_exit("public module test quit");drop(s);
-    println!("Actual CPU graphs, both signed modules auto-activated, toggled and uninstalled. Test sandbox: {}",dir.display());
-}

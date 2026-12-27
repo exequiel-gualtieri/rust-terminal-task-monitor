@@ -5,8 +5,6 @@ use std::{env, fs, path::PathBuf};
 const ICON: &str = "assets/taskmon.ico";
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=TASKMON_DISK_SHA256");
-    println!("cargo:rerun-if-env-changed=TASKMON_NETWORK_SHA256");
     for file in ["app.manifest", "build.rs", ICON] { println!("cargo:rerun-if-changed={file}"); }
     if env::var("CARGO_CFG_WINDOWS").is_err() { return; }
     let mut res = Vec::new();

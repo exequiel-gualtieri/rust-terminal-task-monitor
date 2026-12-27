@@ -1,4 +1,6 @@
 //! Settings: values, steps and the text of taskmon.ini. No system calls.
+use crate::module_api::{valid_id, valid_value};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Lang { En, Es }
@@ -9,15 +11,7 @@ pub enum Colors { Night, Amber, Light, Contrast, Windows }
 pub enum Drawing { Auto, Braille, Blocks, Ascii }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Item { Lang, Colors, Drawing, GraphTime, Smooth, Interval, Gpu, Disk, Network }
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ModuleKind { Disk, Network }
-impl ModuleKind {
-    pub const ALL: [Self; 2] = [Self::Disk, Self::Network];
-    pub fn index(self) -> usize { match self { Self::Disk => 0, Self::Network => 1 } }
-    pub fn id(self) -> &'static str { match self { Self::Disk => "disk", Self::Network => "network" } }
-    pub fn item(self) -> Item { match self { Self::Disk => Item::Disk, Self::Network => Item::Network } }
-}
+pub enum Item { Lang, Colors, Drawing, GraphTime, Smooth, Interval, Gpu }
 pub const ITEMS: [Item; 7] = [Item::Lang, Item::Colors, Item::Drawing, Item::GraphTime, Item::Smooth, Item::Interval, Item::Gpu];
 
 const LANGS: [(Lang, &str); 2] = [(Lang::En, "en"), (Lang::Es, "es")];
@@ -37,12 +31,10 @@ pub struct Settings {
     pub smooth: bool,
     pub interval: u64, // 500 to 5000 ms
     pub gpu: bool,
-    pub disk: bool,
-    pub network: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { lang: Lang::En, colors: Colors::Night, drawing: Drawing::Auto, graph_time: 2, smooth: false, interval: 1000, gpu: true, disk: false, network: false }
+        Self { lang: Lang::En, colors: Colors::Night, drawing: Drawing::Auto, graph_time: 2, smooth: false, interval: 1000, gpu: true }
     }
 }
 
@@ -55,8 +47,6 @@ fn turn<T: Copy + PartialEq>(list: &[(T, &str)], value: T, forward: bool) -> T {
 }
 
 impl Settings {
-    pub fn module_active(&self, kind: ModuleKind) -> bool { match kind { ModuleKind::Disk => self.disk, ModuleKind::Network => self.network } }
-    pub fn set_module(&mut self, kind: ModuleKind, active: bool) { match kind { ModuleKind::Disk => self.disk = active, ModuleKind::Network => self.network = active } }
     /// Anything missing, unknown or out of range keeps its default value.
     pub fn parse(text: &str) -> Self {
         let mut s = Self::default();
@@ -72,16 +62,14 @@ impl Settings {
                 "smooth" => s.smooth = find(&SWITCH, &value).unwrap_or(s.smooth),
                 "interval_ms" => s.interval = value.parse().ok().filter(|n| (500..=5000).contains(n)).unwrap_or(s.interval),
                 "gpu" => s.gpu = find(&SWITCH, &value).unwrap_or(s.gpu),
-                "module_disk" => s.disk = find(&SWITCH, &value).unwrap_or(s.disk),
-                "module_network" => s.network = find(&SWITCH, &value).unwrap_or(s.network),
                 _ => {}
             }
         }
         s
     }
-    /// Contents of taskmon.ini.
-    pub fn text(&self) -> String {
-        let lines = [
+    /// Contents of taskmon.ini, with what it keeps for the modules.
+    pub fn text(&self, extras: &Extras) -> String {
+        let mut lines = vec![
             "# Rust Terminal Task Monitor settings. Press S in the program to change them there.".to_string(),
             "# Changes made here apply the next time it starts. Delete this file to go back to the defaults.".into(),
             String::new(),
@@ -92,9 +80,11 @@ impl Settings {
             "# Always 30 frames per second, at about twice the CPU cost: yes, no".into(), format!("smooth = {}", name(&SWITCH, self.smooth)),
             "# Time between readings of the process list: 500 to 5000".into(), format!("interval_ms = {}", self.interval),
             "# Monitor the graphics card (disable collection and display): yes, no".into(), format!("gpu = {}", name(&SWITCH, self.gpu)),
-            "# Optional downloaded modules. Never downloaded automatically.".into(),
-            format!("module_disk = {}", name(&SWITCH, self.disk)), format!("module_network = {}", name(&SWITCH, self.network)),
+            "# Modules that start with the program, one line each: module_NAME = yes".into(),
         ];
+        lines.extend(extras.on.iter().map(|id| format!("module_{id} = yes")));
+        lines.extend(extras.options.iter().map(|((id, key), value)| format!("module_{id}.{key} = {value}")));
+        if !extras.theme.is_empty() { lines.push(format!("module_theme = {}", extras.theme)); }
         lines.join("\r\n") + "\r\n"
     }
     pub fn step(&mut self, item: Item, forward: bool) {
@@ -105,8 +95,6 @@ impl Settings {
             Item::GraphTime => self.graph_time = (self.graph_time - 1 + if forward { 1 } else { GRAPH_TIMES - 1 }) % GRAPH_TIMES + 1,
             Item::Smooth => self.smooth = !self.smooth,
             Item::Gpu => self.gpu = !self.gpu,
-            Item::Disk => self.disk = !self.disk,
-            Item::Network => self.network = !self.network,
             // The file and the command line accept values between these.
             Item::Interval => self.interval = if forward { INTERVALS.into_iter().find(|n| *n > self.interval).unwrap_or(INTERVALS[0]) }
                 else { INTERVALS.into_iter().rev().find(|n| *n < self.interval).unwrap_or(INTERVALS[3]) },
@@ -122,31 +110,72 @@ impl Settings {
             Item::Smooth => self.smooth = from.smooth,
             Item::Interval => self.interval = from.interval,
             Item::Gpu => self.gpu = from.gpu,
-            Item::Disk => self.disk = from.disk,
-            Item::Network => self.network = from.network,
         }
     }
+}
+
+/// What taskmon.ini keeps for the modules, whichever they are.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Extras {
+    /// Modules that are on.
+    pub on: Vec<String>,
+    /// Chosen settings: module, setting and value.
+    pub options: BTreeMap<(String, String), String>,
+    /// Theme of a module, as "module.theme". Empty: one of the program.
+    pub theme: String,
+}
+impl Extras {
+    pub fn parse(text: &str) -> Self {
+        let mut options = BTreeMap::new();
+        let mut theme = String::new();
+        for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
+            let (key, value) = (key.trim(), value.trim());
+            let named = |s: &str| s.split_once('.').filter(|(a, b)| valid_id(a) && valid_id(b)).map(|(a, b)| (a.to_string(), b.to_string()));
+            if key == "module_theme" { if named(value).is_some() { theme = value.into(); } continue; }
+            let Some(name) = key.strip_prefix("module_").and_then(named) else { continue };
+            if valid_value(value) && options.len() < 256 { options.insert(name, value.into()); }
+        }
+        Self { on: modules(text), options, theme }
+    }
+}
+/// Modules that are on in taskmon.ini, whichever they are.
+fn modules(text: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
+        let Some(id) = key.trim().strip_prefix("module_") else { continue };
+        if value.trim().eq_ignore_ascii_case("yes") && valid_id(id) && !ids.iter().any(|x| x == id) && ids.len() < 64 { ids.push(id.into()); }
+    }
+    ids
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test] fn text_and_values_match() {
-        assert_eq!(Settings::parse(&Settings::default().text()), Settings::default());
+        assert_eq!(Settings::parse(&Settings::default().text(&Extras::default())), Settings::default());
         let mut s = Settings::default();
         for item in ITEMS {
             let before = s;
             s.step(item, true);
             assert_ne!(s, before);
-            assert_eq!(Settings::parse(&s.text()), s);
+            assert_eq!(Settings::parse(&s.text(&Extras::default())), s);
             let mut back = s; back.step(item, false); assert_eq!(back, before, "{item:?}");
             let mut copy = before; copy.copy(item, &s); assert_eq!(copy, s);
         }
     }
+    #[test] fn modules_are_any_valid_name() {
+        let on = modules("module_disk = yes\r\nmodule_network = no\n# module_a = yes\nmodule_my-font=YES\nmodule_../x = yes\nmodule_disk = yes");
+        assert_eq!(on, ["disk", "my-font"]);
+        let mut extras = Extras { on, theme: "sea.deep".into(), ..Extras::default() };
+        extras.options.insert(("network".into(), "unit".into()), "Mbit".into());
+        let text = Settings::default().text(&extras);
+        assert_eq!((Extras::parse(&text), Settings::parse(&text)), (extras, Settings::default()));
+        assert_eq!(Extras::parse("module_a.b = x y\nmodule_theme = nothing\nmodule_.b = 1\nmodule_theme.x = no"), Extras { options: [(("theme".into(), "x".into()), "no".into())].into(), ..Extras::default() });
+    }
     #[test] fn windows_theme_roundtrips_and_cycles() {
         let mut s = Settings::parse("colors = windows");
         assert_eq!(s.colors, Colors::Windows);
-        assert_eq!(Settings::parse(&s.text()), s);
+        assert_eq!(Settings::parse(&s.text(&Extras::default())), s);
         s.step(Item::Colors, true); assert_eq!(s.colors, Colors::Night);
         s.step(Item::Colors, false); assert_eq!(s.colors, Colors::Windows);
     }

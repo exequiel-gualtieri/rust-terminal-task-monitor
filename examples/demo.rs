@@ -6,6 +6,9 @@
 #[path = "../src/model.rs"]
 mod model;
 #[allow(dead_code)]
+#[path = "../src/module_api.rs"]
+mod module_api;
+#[allow(dead_code)]
 #[path = "../src/settings.rs"]
 mod settings;
 #[allow(dead_code)]

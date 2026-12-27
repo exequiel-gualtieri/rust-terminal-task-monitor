@@ -13,7 +13,7 @@ mod settings;
 #[path = "../../src/tui.rs"]
 mod tui;
 use std::time::{Duration, Instant};
-use settings::{Drawing, Lang, Settings};
+use settings::{Colors, Drawing, Lang, Settings};
 use tui::{App, Canvas, Input};
 
 const WARM_UP: f64 = 30.0;
@@ -40,7 +40,7 @@ impl Demo {
             self.app.ingest(simulation::snapshot(t, burst, self.sequence), now);
             self.next_rows = t + self.app.settings.interval as f64 / 1000.0;
         }
-        if t >= self.next_gpu {
+        if self.app.settings.gpu && t >= self.next_gpu {
             self.app.ingest_gpu(Some(simulation::gpu(t, burst)), now);
             self.next_gpu = t + 0.5;
         }
@@ -89,7 +89,7 @@ pub unsafe extern "C" fn demo_text(demo: *const Demo) -> *const u8 { (*demo).tex
 #[no_mangle]
 pub unsafe extern "C" fn demo_key(demo: *mut Demo, code: u32) {
     let input = match code {
-        1 => Input::Up, 2 => Input::Down, 3 => Input::PageUp, 4 => Input::PageDown, 5 => Input::Home, 6 => Input::End, 7 => Input::Left, 8 => Input::Right, 13 => Input::Enter,
+        1 => Input::Up, 2 => Input::Down, 3 => Input::PageUp, 4 => Input::PageDown, 5 => Input::Home, 6 => Input::End, 7 => Input::Left, 8 => Input::Right, 13 => Input::Enter, 27 => Input::Escape,
         _ => match char::from_u32(code) { Some(c) if !matches!(c, 'q' | 'Q') => Input::Char(c), _ => return },
     };
     let now = (*demo).now();
@@ -103,6 +103,19 @@ pub unsafe extern "C" fn demo_wheel(demo: *mut Demo, steps: i32) { let now = (*d
 /// See `demo_resize`.
 #[no_mangle]
 pub unsafe extern "C" fn demo_click(demo: *mut Demo, x: usize, y: usize) { let now = (*demo).now(); (*demo).app.handle(Input::Click(x, y), now); }
+/// Website presets: one existing panel, no new instance or additional data source.
+/// # Safety
+/// See `demo_resize`.
+#[no_mangle]
+pub unsafe extern "C" fn demo_preset(demo: *mut Demo, preset: u32) {
+    let demo = &mut *demo;
+    let (colors, gpu) = match preset { 0 => (Colors::Windows, true), 1 => (Colors::Night, false), 2 => (Colors::Light, true), _ => return };
+    demo.app.settings.colors = colors;
+    if demo.app.settings.gpu != gpu {
+        demo.app.handle(Input::Char('v'), demo.now());
+        demo.next_gpu = demo.time;
+    }
+}
 /// Opens compiler.exe, which loads the CPU for a few seconds.
 /// # Safety
 /// See `demo_resize`.

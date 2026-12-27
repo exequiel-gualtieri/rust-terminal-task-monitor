@@ -93,9 +93,16 @@ function setUp(main, lenses) {
     main.fit(columns, width < 640 ? 34 : 31, width);
   };
   fit();
+  // Reuse the live canvas and the same WASM instance. No extra screenshots or requests.
+  const presets = ["windows", "simple", "light"];
+  let presetIndex = 0, nextPreset = 8, auto = !reduced.matches;
+  const preset = index => { wasm.demo_preset(main.demo, index); canvas.dataset.preset = presets[index]; main.render(); };
+  const manual = () => { auto = false; canvas.dataset.preset = "manual"; };
+  preset(0);
+  box.addEventListener("focusin", manual);
   let last = box.clientWidth;
   new ResizeObserver(() => { if (box.clientWidth !== last) { last = box.clientWidth; fit(); } }).observe(box);
-  for (const lens of lenses) lens.fit(56, 18, lens.screen.canvas.clientWidth);
+  for (const lens of lenses) { lens.fit(56, 18, lens.screen.canvas.clientWidth); wasm.demo_preset(lens.demo, 1); lens.render(); }
 
   const all = [main, ...lenses];
   const seen = new IntersectionObserver(entries => { for (const e of entries) all.find(p => p.screen.canvas === e.target).visible = e.isIntersecting; });
@@ -108,15 +115,16 @@ function setUp(main, lenses) {
   };
   const names = {
     c: t("Sorted by CPU", "Orden por CPU"), m: t("Sorted by RAM", "Orden por RAM"), n: t("Sorted by name", "Orden por nombre"), p: t("Sorted by PID", "Orden por PID"),
-    g: t("Graph detail changed", "Cambia el detalle de las gráficas"), a: t("ASCII mode switched", "Cambia el modo ASCII"), l: t("Panel language switched", "Cambia el idioma del panel"),
+    g: t("Sorted by GPU", "Orden por GPU"), d: t("Graph detail changed", "Cambia el detalle de las gráficas"), a: t("ASCII mode switched", "Cambia el modo ASCII"),
+    v: t("Simple or full view", "Vista simple o completa"), s: t("Settings opened or closed", "Ajustes abiertos o cerrados"),
     "+": t("Less time, more detail", "Menos tiempo, más detalle"), "-": t("More time visible", "Más tiempo visible"),
   };
-  const press = key => { wasm.demo_key(main.demo, typeof key === "number" ? key : key.charCodeAt(0)); if (names[key]) say(names[key]); main.render(); };
-  const MOVES = { ArrowUp: 1, ArrowDown: 2, PageUp: 3, PageDown: 4, Home: 5, End: 6 };
+  const press = key => { manual(); wasm.demo_key(main.demo, typeof key === "number" ? key : key.charCodeAt(0)); if (names[key]) say(names[key]); main.render(); };
+  const MOVES = { ArrowUp: 1, ArrowDown: 2, PageUp: 3, PageDown: 4, Home: 5, End: 6, ArrowLeft: 7, ArrowRight: 8, Enter: 13 };
   box.addEventListener("keydown", e => {
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     const key = e.key.toLowerCase();
-    if (e.key === "Escape" || key === "q") { box.blur(); return; }
+    if (e.key === "Escape" || key === "q") { if (e.key === "Escape") press(27); box.blur(); return; }
     if (e.key === " ") pause(!main.paused);
     else if (MOVES[e.key]) press(MOVES[e.key]);
     else if (key in names) press(key);
@@ -127,20 +135,20 @@ function setUp(main, lenses) {
   let wheel = 0;
   box.addEventListener("wheel", e => {
     if (document.activeElement !== box || e.ctrlKey) return;
-    e.preventDefault();
+    manual(); e.preventDefault();
     wheel += e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
     const steps = Math.trunc(wheel / 100);
     if (steps) { wheel -= steps * 100; wasm.demo_wheel(main.demo, steps); main.render(); }
   }, { passive: false });
   canvas.addEventListener("click", e => {
-    const r = canvas.getBoundingClientRect();
+    manual(); const r = canvas.getBoundingClientRect();
     wasm.demo_click(main.demo, Math.floor((e.clientX - r.left) / r.width * main.screen.columns), Math.floor((e.clientY - r.top) / r.height * main.screen.rows));
     main.render();
   });
   document.querySelectorAll("[data-key]").forEach(b => b.addEventListener("click", () => press(b.dataset.key)));
   pauseButton.addEventListener("click", () => pause(!main.paused));
   document.querySelector("[data-burst]").addEventListener("click", () => {
-    if (main.paused) pause(false);
+    manual(); if (main.paused) pause(false);
     all.forEach(p => wasm.demo_burst(p.demo));
     wasm.demo_key(main.demo, 5);
     say(t("compiler.exe is open and loading the CPU", "compiler.exe se ha abierto y está cargando la CPU"));
@@ -150,7 +158,12 @@ function setUp(main, lenses) {
 
   let previous = performance.now();
   const loop = now => {
-    if (now - previous >= 32) { const dt = Math.min(0.25, (now - previous) / 1000); previous = now; all.forEach(p => p.tick(dt)); }
+    if (now - previous >= 32) {
+      const dt = Math.min(0.25, (now - previous) / 1000); previous = now; all.forEach(p => p.tick(dt));
+      if (auto && !reduced.matches && main.visible && !main.paused && main.time >= nextPreset) {
+        presetIndex = (presetIndex + 1) % presets.length; nextPreset = main.time + 8; preset(presetIndex);
+      }
+    }
     requestAnimationFrame(loop);
   };
   requestAnimationFrame(loop);

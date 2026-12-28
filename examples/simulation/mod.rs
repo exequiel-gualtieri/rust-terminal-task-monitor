@@ -1,4 +1,5 @@
 //! Made-up processes for the terminal demo and the website. Reads nothing from the computer.
+pub mod modules;
 use crate::model::{GpuSample, ProcessRow, Snapshot};
 
 const TOTAL_RAM: f64 = 32.0;

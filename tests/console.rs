@@ -14,6 +14,7 @@ type Handle = *mut c_void;
 #[repr(C)] struct Record { kind: u16, event: Event }
 #[repr(C)] struct Startup { size: u32, reserved: *mut u16, desktop: *mut u16, title: *mut u16, x: u32, y: u32, w: u32, h: u32,
     columns: u32, rows: u32, fill: u32, flags: u32, show: u16, extra: u16, extra_data: *mut u8, input: Handle, output: Handle, error: Handle }
+#[repr(C)] struct Font { size: u32, index: u32, cell: Coord, family: u32, weight: u32, face: [u16; 32] }
 #[repr(C)] struct Process { process: Handle, thread: Handle, pid: u32, tid: u32 }
 
 #[link(name = "kernel32")]
@@ -28,6 +29,7 @@ extern "system" {
     fn AttachConsole(pid: u32) -> i32;
     fn CreateFileW(name: *const u16, access: u32, share: u32, sa: *const c_void, how: u32, flags: u32, template: Handle) -> Handle;
     fn GetConsoleMode(h: Handle, mode: *mut u32) -> i32;
+    fn GetCurrentConsoleFontEx(h: Handle, maximized: i32, font: *mut Font) -> i32;
     fn GetConsoleScreenBufferInfo(h: Handle, info: *mut Info) -> i32;
     fn SetConsoleWindowInfo(h: Handle, absolute: i32, rect: *const Rect) -> i32;
     fn SetConsoleScreenBufferSize(h: Handle, size: Coord) -> i32;
@@ -76,7 +78,7 @@ impl Session {
         assert_ne!(unsafe { GetConsoleScreenBufferInfo(self.output, &mut info) }, 0, "{:?}: {}", self.output, std::io::Error::last_os_error());
         info
     }
-    /// Text of each visible row.
+    /// Text of each visible row. The ends of the labels and the icons depend on the font, so they count as spaces.
     fn rows(&self) -> Vec<String> {
         let window = self.info().window;
         let width = (window.right - window.left + 1) as usize;
@@ -84,7 +86,7 @@ impl Session {
             let (mut text, mut read) = (vec![0u16; width], 0);
             // SAFETY: the buffer has room for `width` units.
             unsafe { ReadConsoleOutputCharacterW(self.output, text.as_mut_ptr(), width as u32, Coord { x: window.left, y }, &mut read); }
-            String::from_utf16_lossy(&text[..read as usize])
+            String::from_utf16_lossy(&text[..read as usize]).chars().map(|c| match c { '\u{e000}'..='\u{f8ff}' => ' ', '╭' => '┌', '╮' => '┐', '╰' => '└', '╯' => '┘', c => c }).collect()
         }).collect()
     }
     fn wait(&self, what: &str, test: impl Fn(&[String]) -> bool) -> Vec<String> {
@@ -117,6 +119,12 @@ impl Session {
             SetConsoleWindowInfo(self.output, 1, &Rect { left: 0, top: 0, right: columns - 1, bottom: rows - 1 });
         }
     }
+    fn font(&self) -> String {
+        let mut font = Font { size: std::mem::size_of::<Font>() as u32, index: 0, cell: Coord::default(), family: 0, weight: 0, face: [0; 32] };
+        // SAFETY: live handle and a complete structure with its size.
+        unsafe { GetCurrentConsoleFontEx(self.output, 0, &mut font); }
+        String::from_utf16_lossy(&font.face).trim_end_matches('\0').into()
+    }
     fn assert_clean_exit(&self, how: &str) {
         let (mut code, mut mode) = (u32::MAX, 0);
         // SAFETY: live handles and valid outputs. This process keeps the console alive after the program ends.
@@ -127,6 +135,7 @@ impl Session {
         }
         assert_eq!(code, 0, "{how}: exit code");
         assert_ne!(mode & 1, 0, "{how}: the console input mode was not restored");
+        assert!(!self.font().contains("Taskmon"), "{how}: the window kept our font");
     }
 }
 impl Drop for Session {
@@ -186,6 +195,7 @@ fn keys_mouse_resize_settings_and_ctrl_c() {
     s.resize(110, 32);
     s.wait("first sample", |r| header(r).is_some_and(|(_, h)| !h.contains("PROCESS (0)")));
 
+    let used = s.font();
     s.key(0x4d, b'm'.into(), 0);
     s.wait("M sorts by RAM", |r| header(r).is_some_and(|(_, h)| h.contains("RAM MiB ▼")));
 
@@ -255,22 +265,21 @@ fn keys_mouse_resize_settings_and_ctrl_c() {
     std::fs::write(&file, "language = en\r\n").unwrap();
     let s = Session::start_with(&exe, &format!("--local-modules \"{}\"", modules.display()));
     s.resize(120, 36);
-    s.wait("the module draws its box", |r| ["HELLO ─", "Running", "Wave"].iter().all(|t| r.iter().any(|l| l.contains(t))) && r[1].contains("CPU") && r[1].contains("Tide"));
+    s.wait("the module draws its box", |r| ["HELLO ─", "Running", "Wave"].iter().all(|t| r.iter().any(|l| l.contains(t))) && r.iter().any(|l| l.contains("CPU") && l.contains("Tide")));
     s.wait("its column, and its fact in the CPU graph", |r| header(r).is_some_and(|(_, h)| h.contains("Hello")) && r.iter().any(|l| l.contains(" hello ─")));
     let pid = s.process.pid;
     wait_children(pid, 1);
-    let settings = |s: &Session| { s.key(0x53, b's'.into(), 0); for _ in 0..7 { s.key(0x28, 0, 0x100); } };
+    let settings = |s: &Session| { s.key(0x53, b's'.into(), 0); for _ in 0..9 { s.key(0x28, 0, 0x100); } };
     settings(&s);
     s.wait("the module is in the settings", |r| r.iter().any(|l| l.contains("Hello (local)") && l.contains("On")) && r.iter().any(|l| l.contains("Say hello")));
-    s.key(0x28, 0, 0x100);
-    s.wait("its setting", |r| r.iter().any(|l| l.contains("Speed") && l.contains("Slow")));
+    s.wait("its setting is one more of the program", |r| r.iter().any(|l| l.contains("Speed") && l.contains("Slow")));
     s.key(0x27, 0, 0x100);
     s.wait("its setting changes", |r| r.iter().any(|l| l.contains("Speed") && l.contains("Fast")));
     wait_children(pid, 1);
-    s.key(0x28, 0, 0x100); s.key(0x0d, 13, 0);
+    s.key(0x28, 0, 0x100); s.key(0x28, 0, 0x100); s.key(0x0d, 13, 0);
     s.wait("its action answers", |r| r.iter().any(|l| l.contains("Hello from the module")));
     wait_children(pid, 1);
-    s.key(0x26, 0, 0x100); s.key(0x26, 0, 0x100); s.key(0x0d, 13, 0);
+    s.key(0x26, 0, 0x100); s.key(0x0d, 13, 0);
     s.wait("it can be turned off", |r| r.iter().all(|l| !l.contains("HELLO") && !l.contains("Say hello")) && r.iter().any(|l| l.contains("Everything undone")));
     wait_children(pid, 0);
     s.key(0x0d, 13, 0);
@@ -287,6 +296,7 @@ fn keys_mouse_resize_settings_and_ctrl_c() {
     drop(s);
     assert!(!folder.join("modules").exists(), "local modules install nothing");
     let _ = std::fs::remove_dir_all(&folder);
+    println!("font while it was open: {used}");
     println!("keys, header click, wheel, two sizes, settings file, a local module and both kinds of Ctrl+C: ok");
 }
 

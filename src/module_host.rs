@@ -4,7 +4,7 @@ use crate::catalog_refresh::{refresh, Found};
 use crate::module_api::{greeting, valid_id, Card, Listing, Output, Request, Status, View, MAX_LINE};
 use crate::module_catalog::{parse, Entry, MAX_BYTES};
 use crate::module_download::{download, sha256_file};
-use crate::settings::{Extras, Lang};
+use crate::settings::{Extras, Lang, Units};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -23,6 +23,9 @@ const POLL: Duration = Duration::from_millis(250);
 const GREETING: Duration = Duration::from_secs(8);
 /// After this long without a word, its data is no longer shown as current.
 const SILENCE: Duration = Duration::from_secs(5);
+/// Signed modules that are now part of the program. The one of the icons also installed and replaced a font while Windows
+/// Terminal had it open, which can close it. It is not needed for anything else: the program knows no module.
+const INCLUDED: [&str; 1] = ["icons"];
 /// Time a module has to undo what it did.
 const GOODBYE: Duration = Duration::from_millis(1000);
 const ACTION: Duration = Duration::from_secs(180);
@@ -155,8 +158,6 @@ struct Slot {
     status: Status,
     /// It should be running: also while paused, updating or doing an action.
     wanted: bool,
-    /// The user has just turned it on: only then may it ask for a new window.
-    fresh: bool,
     output: Output,
     /// Chosen settings.
     options: BTreeMap<String, String>,
@@ -168,7 +169,7 @@ struct Slot {
 }
 impl Slot {
     fn new(card: Card, path: PathBuf, status: Status) -> Self {
-        Self { card, path, local: false, hash: None, listed: None, status, wanted: false, fresh: false, output: Output::default(), options: BTreeMap::new(), note: String::new(), job: None, running: None, action: None }
+        Self { card, path, local: false, hash: None, listed: None, status, wanted: false, output: Output::default(), options: BTreeMap::new(), note: String::new(), job: None, running: None, action: None }
     }
     fn installed(dir: &Path, id: &str) -> Self {
         let mut slot = Self::new(Card::unknown(id), exe_path(dir, id), Status::Invalid);
@@ -192,7 +193,7 @@ impl Slot {
         View { chosen, card, status: self.status, local: self.local, update: self.update().map(|e| e.card.version.clone()), output }
     }
     /// `what`: "run", "off" or "do" and an action. The rest is the same for all.
-    fn launch(&mut self, what: &[&str], context: &[String; 4]) -> Option<Running> {
+    fn launch(&mut self, what: &[&str], context: &[String; 6]) -> Option<Running> {
         if !ordinary_file(&self.path) { self.status = Status::Invalid; return None; }
         // Nobody can change the file between the check and the start.
         let _guard = OpenOptions::new().read(true).share_mode(SHARE_READ).open(&self.path).ok()?;
@@ -201,8 +202,14 @@ impl Slot {
         for (key, value) in &self.options { args.extend(["--option".into(), format!("{key}={value}")]); }
         Running::start(&self.card.id, &self.path, &args)
     }
-    fn start(&mut self, context: &[String; 4]) {
+    fn included(&self) -> bool { !self.local && INCLUDED.contains(&self.card.id.as_str()) }
+    fn start(&mut self, context: &[String; 6]) {
         self.running = None; // the previous one ends before the new one starts
+        if self.included() {
+            self.status = Status::Failed;
+            self.note = say(context, "Now part of taskmon: remove it", "Ya viene en taskmon: quítalo");
+            return;
+        }
         self.running = self.launch(&["run"], context);
         if self.running.is_some() { self.status = Status::On; } else if self.status != Status::Invalid { self.status = Status::Failed; }
     }
@@ -227,7 +234,7 @@ impl Slot {
         true
     }
     /// True if something the panel shows has changed.
-    fn poll(&mut self, dir: &Path, now: Instant, paused: bool, context: &[String; 4]) -> bool {
+    fn poll(&mut self, dir: &Path, now: Instant, paused: bool, context: &[String; 6]) -> bool {
         if let Some(job) = self.job.clone() {
             let Ok(state) = job.lock() else { return false };
             match *state {
@@ -244,12 +251,11 @@ impl Slot {
         if let Some(action) = &mut self.action {
             let (output, voice) = action.news();
             let mut changed = false;
-            if let Some(o) = output { if o.reopen { self.output.reopen = true; self.fresh = true; } if !o.note.is_empty() { self.note = o.note; changed = true; } }
+            if let Some(o) = output { if !o.note.is_empty() { self.note = o.note; changed = true; } }
             let late = now.saturating_duration_since(action.started) > ACTION;
             if late || matches!(voice, Voice::Ended | Voice::Bad) {
                 self.action = None;
                 if late || voice == Voice::Bad { self.note = say(context, "It did not work", "No ha funcionado"); }
-                if self.fresh && self.output.reopen { return true; }
                 // It starts again to notice what the action has changed.
                 if self.wanted && !paused { self.start(context); }
                 return true;
@@ -273,7 +279,7 @@ impl Slot {
         changed
     }
     /// Lets it undo what outlives this program, if it said it would need to.
-    fn off(&mut self, context: &[String; 4]) {
+    fn off(&mut self, context: &[String; 6]) {
         let undo = self.output.undo;
         self.stop();
         if undo { self.action = self.launch(&["off"], context); }
@@ -287,14 +293,16 @@ pub struct Host {
     next_poll: Instant,
     paused: bool,
     /// Words given to every module: language of the panel and process that shows it.
-    context: [String; 4],
+    context: [String; 6],
+    /// What taskmon.ini says of the installed modules that a local one hides in this run.
+    hidden: Extras,
     pub listing: Listing,
     listing_job: Option<Arc<Mutex<Option<Result<Found, String>>>>>,
     changed: bool,
 }
 impl Host {
     /// `local`: folder of unsigned modules, only for trying them out.
-    pub fn new(extras: &Extras, lang: Lang, local: Option<&Path>) -> Self {
+    pub fn new(extras: &Extras, lang: Lang, units: Units, local: Option<&Path>) -> Self {
         let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.join("modules"))).unwrap_or_default();
         let mut slots = Vec::new();
         for id in local.map(|l| ids_in(l, local_id)).unwrap_or_default() {
@@ -311,27 +319,27 @@ impl Host {
                 slots.push(slot);
             }
         }
-        let context = ["--lang".into(), code(lang).into(), "--host".into(), std::process::id().to_string()];
-        let mut host = Self { slots, dir, next_poll: Instant::now(), paused: false, context, listing: Listing::Idle, listing_job: None, changed: true };
+        let is_local = |id: &str| slots.iter().any(|s: &Slot| s.local && s.card.id == id);
+        let hidden = Extras { on: extras.on.iter().filter(|id| is_local(id)).cloned().collect(),
+            options: extras.options.iter().filter(|((id, _), _)| is_local(id)).map(|(k, v)| (k.clone(), v.clone())).collect(), ..Extras::default() };
+        let context = ["--lang".into(), code(lang).into(), "--host".into(), std::process::id().to_string(), "--units".into(), units.code().into()];
+        let mut host = Self { slots, dir, next_poll: Instant::now(), paused: false, context, hidden, listing: Listing::Idle, listing_job: None, changed: true };
         for slot in &mut host.slots { if slot.wanted && slot.status == Status::Off { slot.start(&host.context); } }
         host
     }
     /// Modules to start next time. Local ones are only for this run.
     pub fn on(&self) -> Vec<String> {
-        let mut ids: Vec<_> = self.slots.iter().filter(|s| s.wanted && !s.local).map(|s| s.card.id.clone()).collect();
+        let mut ids: Vec<_> = self.slots.iter().filter(|s| s.wanted && !s.local).map(|s| s.card.id.clone()).chain(self.hidden.on.iter().cloned()).collect();
         ids.sort_unstable();
         ids
     }
     /// Settings to keep, also only of the installed ones.
     pub fn options(&self) -> BTreeMap<(String, String), String> {
-        self.slots.iter().filter(|s| !s.local).flat_map(|s| s.options.iter().map(|(k, v)| ((s.card.id.clone(), k.clone()), v.clone()))).collect()
+        self.slots.iter().filter(|s| !s.local).flat_map(|s| s.options.iter().map(|(k, v)| ((s.card.id.clone(), k.clone()), v.clone())))
+            .chain(self.hidden.options.iter().map(|(k, v)| (k.clone(), v.clone()))).collect()
     }
     /// The modules, if anything has changed since the last call.
     pub fn views(&mut self) -> Option<Vec<View>> { std::mem::take(&mut self.changed).then(|| self.slots.iter().map(Slot::view).collect()) }
-    /// True once if a module that the user has just turned on, or one of its actions, needs a new window.
-    pub fn reopen(&mut self) -> bool {
-        self.slots.iter_mut().any(|s| { let asked = s.fresh && s.output.reopen; if asked { s.fresh = false; } asked })
-    }
     pub fn set_paused(&mut self, paused: bool) {
         if self.paused == paused { return; }
         self.paused = paused;
@@ -342,9 +350,10 @@ impl Host {
         }
         self.changed = true;
     }
-    pub fn set_lang(&mut self, lang: Lang) {
-        if self.context[1] == code(lang) { return; }
-        self.context[1] = code(lang).into();
+    /// What every module is told. When it changes, they start again.
+    pub fn set_context(&mut self, lang: Lang, units: Units) {
+        if self.context[1] == code(lang) && self.context[5] == units.code() { return; }
+        (self.context[1], self.context[5]) = (code(lang).into(), units.code().into());
         if !self.paused { for slot in &mut self.slots { if slot.wanted && slot.action.is_none() && slot.ready() { slot.start(&self.context); } } }
         self.changed = true;
     }
@@ -361,11 +370,11 @@ impl Host {
             Request::Toggle(_) => match slot.status {
                 Status::On => slot.off(&self.context),
                 // Still undoing the last time: it starts when that ends.
-                Status::Off if slot.action.is_some() => { (slot.wanted, slot.fresh) = (true, true); }
-                Status::Off => { (slot.wanted, slot.fresh) = (true, true); if self.paused { slot.status = Status::On; } else { slot.start(&self.context); } }
-                Status::Failed if slot.local || slot.hash.is_some() => { (slot.wanted, slot.fresh) = (true, true); slot.start(&self.context); }
+                Status::Off if slot.action.is_some() => { slot.wanted = true; }
+                Status::Off => { slot.wanted = true; if self.paused { slot.status = Status::On; } else { slot.start(&self.context); } }
+                Status::Failed if slot.local || slot.hash.is_some() => { slot.wanted = true; slot.start(&self.context); }
                 // Without a card there is nothing to download yet.
-                _ => { (slot.wanted, slot.fresh) = (true, true); if !slot.install(&self.dir) { self.ask_for_list(); } }
+                _ => { slot.wanted = true; if !slot.install(&self.dir) { self.ask_for_list(); } }
             },
             Request::Update(_) => if slot.update().is_some() { slot.install(&self.dir); },
             Request::Remove(_) => if !slot.local && self.remove(i) { self.forget_unlisted(); },
@@ -412,7 +421,7 @@ impl Host {
     }
     fn listed(&mut self, found: Found) {
         for slot in &mut self.slots { slot.listed = None; }
-        for entry in found.entries {
+        for entry in found.entries.into_iter().filter(|e| !INCLUDED.contains(&e.card.id.as_str())) {
             match self.slots.iter_mut().find(|s| s.card.id == entry.card.id) {
                 Some(slot) => {
                     if slot.hash.is_none() && !slot.local { slot.card = entry.card.clone(); }
@@ -439,7 +448,7 @@ impl Host {
         for slot in &mut self.slots { if slot.poll(&self.dir, now, self.paused, &self.context) { self.changed = true; } }
     }
 }
-fn say(context: &[String; 4], en: &str, es: &str) -> String { if context[1] == "es" { es } else { en }.into() }
+fn say(context: &[String; 6], en: &str, es: &str) -> String { if context[1] == "es" { es } else { en }.into() }
 fn code(lang: Lang) -> &'static str { if lang == Lang::En { "en" } else { "es" } }
 
 #[cfg(test)]
@@ -458,16 +467,26 @@ mod tests {
             assert_eq!(heard(bad).voice, Voice::Bad);
         }
     }
-    #[test] fn only_what_the_user_has_just_turned_on_may_reopen_the_program() {
-        let mut host = Host { slots: vec![Slot::new(Card::unknown("a"), PathBuf::new(), Status::On)], dir: PathBuf::new(), next_poll: Instant::now(), paused: false, context: Default::default(), listing: Listing::Idle, listing_job: None, changed: false };
-        host.slots[0].output.reopen = true;
-        assert!(!host.reopen(), "it was already on when the program started");
-        host.slots[0].fresh = true;
-        assert!(host.reopen() && !host.reopen());
+    #[test] fn a_module_that_is_now_included_is_not_started() {
+        let mut slot = Slot::new(Card::unknown("icons"), PathBuf::new(), Status::Off);
+        slot.hash = Some("0".into());
+        slot.start(&Default::default());
+        assert!(slot.status == Status::Failed && slot.note.contains("remove") && slot.running.is_none());
+        slot.local = true; assert!(!slot.included());
+    }
+    #[test] fn trying_local_modules_does_not_forget_the_installed_ones() {
+        let folder = std::env::temp_dir().join(format!("taskmon-local-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("taskmon-module-disk.exe"), b"not a program").unwrap();
+        let extras = Extras { on: vec!["disk".into()], options: [(("disk".into(), "unit".into()), "bits".into())].into(), ..Extras::default() };
+        let mut host = Host::new(&extras, Lang::En, Units::Bytes, Some(&folder));
+        host.request(Request::Toggle("disk".into()));
+        assert_eq!((host.on(), host.options()), (extras.on, extras.options));
+        let _ = fs::remove_dir_all(&folder);
     }
     #[test] fn versions_compare_as_numbers() { assert!(newer("1.10.0", "1.9.9") && !newer("1.0.0", "1.0.0") && !newer("1.0.0", "2.0.0")); }
     #[test] fn the_list_decides_which_modules_there_are() {
-        let mut host = Host { slots: Vec::new(), dir: PathBuf::from("none"), next_poll: Instant::now(), paused: false, context: Default::default(), listing: Listing::Idle, listing_job: None, changed: false };
+        let mut host = Host { slots: Vec::new(), dir: PathBuf::from("none"), next_poll: Instant::now(), paused: false, context: Default::default(), hidden: Extras::default(), listing: Listing::Idle, listing_job: None, changed: false };
         let found = |bytes: &[u8]| Found { entries: vec![parse_test("clock", bytes).unwrap()], rejected: 1 };
         host.listed(found(CLOCK));
         assert_eq!((host.slots.len(), host.slots[0].status, host.listing), (1, Status::Available, Listing::Ready { rejected: 1 }));

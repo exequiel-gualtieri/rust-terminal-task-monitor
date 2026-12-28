@@ -30,8 +30,15 @@ fn main() -> io::Result<()> {
     writeln!(out, "action greet {}", tr("Say hello", "Saludar"))?;
     writeln!(out, "detail cpu {}", tr("hello", "hola"))?;
     writeln!(out, "theme sea Sea|Mar|0a1a24,102836,245468,e0f4fa,86aebc,5fd4e6,1c4a5e,9af0c0,2a9d8f,e9c46a,e76f51,2a7f9e,46b3d2,a4e3f4,3a6ea5,5a8fd0,9fc2f0")?;
+    // The value of its own graph in large characters. Three rows of dots are enough for an example.
+    for (ch, drawing) in "0123456789%".chars().zip(["###/#.#/###", "##./.#./###", "##./.#./.##", "###/.##/###", "#.#/###/..#", ".##/.#./##.", "#../###/###", "###/..#/..#", ".##/###/##.", "###/###/..#", "#.#/.#./#.#"]) {
+        writeln!(out, "glyph 0 {ch} {drawing}")?;
+    }
+    writeln!(out, "large modules")?;
     writeln!(out, "undo")?;
-    writeln!(out, "icon module:hello \u{2605}")?;
+    // Its own icon, a face of 12 of 12 dots: three digits per row.
+    writeln!(out, "drawing face 1f83fc7fe666e67ffffffdfbef770e3fc1f8")?;
+    writeln!(out, "symbol @face")?;
     writeln!(out, "column {}", tr("Hello", "Hola"))?;
     writeln!(out, "cell {host} {}|1", tr("it is me", "soy yo"))?;
     writeln!(out, "show")?;

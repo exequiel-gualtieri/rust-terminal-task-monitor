@@ -42,17 +42,16 @@ cargo build --release
 | `C` `G` `M` `P` `N`, or click a header | Sort by CPU, GPU, RAM, PID or name. Repeat to reverse |
 | `F` or `/` | Search by name or PID as you type. `Enter` keeps the result; `Esc` shows the whole list again |
 | `E` | Sort by the column that a module adds |
-| `D` | Switch between fine dots and blocks |
 | `+` `-` | Show less or more time in the graphs |
 | `S` | Side settings drawer (full-screen in narrow windows). Arrows or clicks; `S` or `Esc` closes it |
 | `V` | Switch between the simple CPU/RAM view and the full GPU view; stops GPU sampling when disabled |
 | `I`, or click the CPU graph | Every logical processor, speed, caches and uptime |
+| `1` to `9`, or click its box | Detailed view of a module, if it has one |
 | `Space` | Pause. It also stops reading |
-| `A` | ASCII only |
 | `Q` `Esc` `Ctrl+C` | Quit |
 
 ### Modules
-Modules add things to the panel: disk and network activity, icons, and whatever comes next. The program works the same without them and knows none in advance. In Settings (`S`), choose *Available modules* and then the one you want.
+Modules add things to the panel: disk, network and NPU activity, large percentages over the graphs, a battery monitor, and whatever comes next. The program works the same without them and knows none in advance. In Settings (`S`), choose *Available modules* and then the one you want.
 
 Each module is a separate program from [its own repository](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules), which is a Git submodule of this one (`modules-src`). Before installing it, taskmon checks the signature of its card and the SHA-256 of the file, and it checks the file again every time it starts it. Modules run without administrator rights and stop when you turn them off. If one fails, only that one stops. Nothing is downloaded or updated on its own.
 
@@ -98,9 +97,14 @@ Task Manager offers more features. See the [method and results by version](docs/
 - Up to 2048 processes. Not validated with more than 64 logical processors.
 - RAM is the working set, which includes shared memory.
 - The process list uses `NtQuerySystemInformation`, which Microsoft may change. There is a fallback.
-- In the classic console, fine dots depend on the font. If you see boxes, press `D`.
+- In the classic console, fine dots depend on the font. If you see boxes, choose *Blocks* in *Graphs*, in Settings (`S`).
 - GPU use is that of the busiest engine (3D, video, copy...), as in Task Manager. With several graphics cards, the busiest one counts, and the memory shown is that of the card with the most. Integrated graphics have no memory of their own, so what they share with the PC is shown. Without GPU counters, the panel leaves it out.
 - The repository also has `taskmon-gui.exe`, a native Win32 window without GPU. Development focuses on the terminal.
+
+## Icons and font
+taskmon brings its own icons and dots, and installs nothing for them. The classic console borrows its font while the panel is open, and Windows Terminal 1.22 or later keeps its drawings in the memory of the window. *Own font* in Settings (`S`) turns both off.
+
+If your Windows Terminal is 1.21, or the PC has no graphics card, there is a fallback. Close all its windows and run `taskmon --setup-terminal` once from the classic console. It installs a 37 KB font of symbols for your user, without administrator rights, and adds a *Task Monitor* profile that keeps Cascadia Mono for the letters. `taskmon --remove-terminal` undoes it.
 
 ## License
 Copyright © 2026 Exequiel Gualtieri. [AGPL-3.0-only](LICENSE), with the additional terms in [NOTICE](NOTICE): keep the credit, mark modified versions as modified and give them another name.

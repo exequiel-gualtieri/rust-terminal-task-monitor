@@ -18,3 +18,6 @@ c) Names. This license does not let you use the name "Rust Terminal Task Monitor
    truthfully that your work is based on this program is always allowed.
 
 The fonts in web/public/fonts have their own license: see LICENSES.txt there.
+The fonts in fonts, which are also inside the program, are under the SIL Open Font
+License: see fonts/LICENSE-fonts.txt. The letters are those of Cascadia Mono, by
+Microsoft. The dots, labels, corners and icons are drawn for this program.

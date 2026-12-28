@@ -1,6 +1,12 @@
 // A minimal terminal: reads the program's ANSI text and draws it on a canvas.
 const FONT = '"JetBrains Mono", Consolas, monospace';
 const DOTS = [[0, 0], [0, 1], [0, 2], [1, 0], [1, 1], [1, 2], [0, 3], [1, 3]];
+// The program's own icons, two cells wide each: 1200 units per cell in a font of 2048.
+const ICONS = "Taskmon Symbols", ICON_SIZE = 2048 / 1200, ICON_BASE = 1900 / 2380;
+const isIcon = ch => ch >= "\ue900" && ch <= "\ue922";
+// Lines that leave the center of the cell: left, right, up, down.
+const LINES = { "─": "lr", "│": "ud", "┌": "rd", "┐": "ld", "└": "ru", "┘": "lu", "├": "rud", "┤": "lud", "┬": "lrd", "┴": "lru", "┼": "lrud" };
+const ROUND = { "╭": [1, 1], "╮": [-1, 1], "╰": [1, -1], "╯": [-1, -1] };
 const decoder = new TextDecoder();
 const spanish = document.documentElement.lang === "es";
 const t = (en, es) => (spanish ? es : en);
@@ -34,8 +40,11 @@ class Screen {
     }
   }
   put(ch) {
-    this.cells[this.y * this.columns + this.x] = [ch, this.fg, this.bg];
+    const at = this.y * this.columns + this.x, before = this.cells[at], next = this.cells[at + 1];
+    this.cells[at] = [ch, this.fg, this.bg];
     this.draw(this.x, this.y, ch, this.fg, this.bg);
+    // An icon also covers the next cell, which may not change with it.
+    if (next && (isIcon(ch) || (before && isIcon(before[0]))) && this.x + 1 < this.columns) this.draw(this.x + 1, this.y, ...next);
   }
   redraw() { this.cells.forEach((c, i) => c && this.draw(i % this.columns, Math.floor(i / this.columns), ...c)); }
   draw(col, row, ch, fg, bg) {
@@ -46,25 +55,52 @@ class Screen {
     ctx.fillStyle = fg;
     if (ch === "▀") ctx.fillRect(x, y, cw, Math.round(h / 2));
     else if (code >= 0x2800 && code < 0x2900) {
-      const size = Math.max(1, Math.round(cw * 0.32));
+      // Round dots at the same distance in every direction, as in the program's font.
+      ctx.beginPath();
       DOTS.forEach(([i, j], bit) => {
-        if ((code - 0x2800) >> bit & 1) ctx.fillRect(Math.round(x + (i + 0.5) * cw / 2 - size / 2), Math.round(y + (j + 0.5) * h / 4 - size / 2), size, size);
+        if (!((code - 0x2800) >> bit & 1)) return;
+        const px = x + (i + 0.5) * cw / 2, py = y + (j + 0.5) * h / 4, r = cw * 0.175;
+        ctx.moveTo(px + r, py); ctx.arc(px, py, r, 0, 7);
       });
-    } else if ("┌┐└┘─│".includes(ch)) {
-      const t = Math.max(1, Math.round(cw / 9)), mx = x + (cw - t >> 1), my = y + (h - t >> 1);
-      if ("─┐┘".includes(ch)) ctx.fillRect(x, my, mx - x + t, t);
-      if ("─┌└".includes(ch)) ctx.fillRect(mx, my, x + cw - mx, t);
-      if ("│└┘".includes(ch)) ctx.fillRect(mx, y, t, my - y + t);
-      if ("│┌┐".includes(ch)) ctx.fillRect(mx, my, t, y + h - my);
-    } else if (ch === "▲" || ch === "▼") {
+      ctx.fill();
+    } else if (LINES[ch]) {
+      const t = Math.max(1, Math.round(cw / 9)), mx = x + (cw - t >> 1), my = y + (h - t >> 1), to = LINES[ch];
+      if (to.includes("l")) ctx.fillRect(x, my, mx - x + t, t);
+      if (to.includes("r")) ctx.fillRect(mx, my, x + cw - mx, t);
+      if (to.includes("u")) ctx.fillRect(mx, y, t, my - y + t);
+      if (to.includes("d")) ctx.fillRect(mx, my, t, y + h - my);
+    } else if (ROUND[ch]) {
+      const [right, down] = ROUND[ch], t = Math.max(1, Math.round(cw / 9)), mx = x + (cw - t >> 1) + t / 2, my = y + (h - t >> 1) + t / 2;
+      const ex = right > 0 ? x + cw : x, ey = down > 0 ? y + h : y;
+      ctx.strokeStyle = fg; ctx.lineWidth = t;
+      ctx.beginPath(); ctx.moveTo(ex, my); ctx.arcTo(mx, my, mx, ey, Math.abs(ex - mx)); ctx.lineTo(mx, ey); ctx.stroke();
+    } else if (ch === "\ue0b6" || ch === "\ue0b4") { // ends of the labels
+      ctx.beginPath();
+      if (ch === "\ue0b6") ctx.ellipse(x + cw, y + h / 2, cw, h / 2, 0, Math.PI / 2, Math.PI * 1.5); else ctx.ellipse(x, y + h / 2, cw, h / 2, 0, -Math.PI / 2, Math.PI / 2);
+      ctx.fill();
+    } else if (ch === "\ue0b0") { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + cw, y + h / 2); ctx.lineTo(x, y + h); ctx.fill(); }
+    else if (isIcon(ch)) this.icon(x, y, x, ch, fg); else if (ch === "▲" || ch === "▼") {
       const tip = ch === "▲" ? 0.32 : 0.7, base = ch === "▲" ? 0.7 : 0.32;
       ctx.beginPath(); ctx.moveTo(x + cw * 0.1, y + h * base); ctx.lineTo(x + cw * 0.9, y + h * base); ctx.lineTo(x + cw / 2, y + h * tip); ctx.fill();
     } else if (ch === "●") { ctx.beginPath(); ctx.arc(x + cw / 2, y + h / 2, cw * 0.35, 0, 7); ctx.fill(); }
-    else if (ch !== " ") ctx.fillText(ch, x, y + Math.round(h * 0.74), cw);
+    else if (ch === " ") {
+      const left = col && this.cells[row * this.columns + col - 1];
+      if (left && isIcon(left[0])) this.icon(x, y, x - cw, left[0], left[1]);
+    } else if (code >= 0xc0 && code < 0xe0) { // the accent of a capital must not stay in the row above
+      ctx.save(); ctx.beginPath(); ctx.rect(x, y, cw, h); ctx.clip();
+      ctx.fillText(ch, x, y + Math.round(h * 0.78), cw); ctx.restore();
+    } else ctx.fillText(ch, x, y + Math.round(h * 0.74), cw);
     if (this.crop) { // magnifier grid
       ctx.fillStyle = "rgba(207,216,255,.2)";
       ctx.fillRect(x, y, cw, Math.max(1, devicePixelRatio)); ctx.fillRect(x, y, Math.max(1, devicePixelRatio), h);
     }
+  }
+  /** The part of the icon that falls in this cell; `from` is where the icon starts. */
+  icon(x, y, from, ch, fg) {
+    const { ctx, cw, ch: h } = this;
+    ctx.save(); ctx.beginPath(); ctx.rect(x, y, cw, h); ctx.clip();
+    ctx.fillStyle = fg; ctx.font = `${cw * ICON_SIZE}px "${ICONS}"`; ctx.fillText(ch, from, y + h * ICON_BASE);
+    ctx.restore();
   }
 }
 
@@ -115,7 +151,8 @@ function setUp(main, lenses) {
   };
   const names = {
     c: t("Sorted by CPU", "Orden por CPU"), m: t("Sorted by RAM", "Orden por RAM"), n: t("Sorted by name", "Orden por nombre"), p: t("Sorted by PID", "Orden por PID"),
-    g: t("Sorted by GPU", "Orden por GPU"), d: t("Graph detail changed", "Cambia el detalle de las gráficas"), a: t("ASCII mode switched", "Cambia el modo ASCII"),
+    g: t("Sorted by GPU", "Orden por GPU"),
+    1: t("Battery details opened or closed", "Detalles de la batería abiertos o cerrados"),
     f: t("Type a name or a PID", "Escribe un nombre o un PID"),
     v: t("Simple or full view", "Vista simple o completa"), s: t("Settings opened or closed", "Ajustes abiertos o cerrados"),
     "+": t("Less time, more detail", "Menos tiempo, más detalle"), "-": t("More time visible", "Más tiempo visible"),
@@ -193,6 +230,7 @@ try {
   const [bytes] = await Promise.all([
     fetch("/taskmon.wasm").then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); }),
     document.fonts.load(`16px ${FONT}`),
+    document.fonts.load(`16px "${ICONS}"`, "\ue900"),
   ]);
   wasm = (await WebAssembly.instantiate(bytes, {})).instance.exports;
   const crop = { x: 13, y: 2, w: 12, h: 4 };

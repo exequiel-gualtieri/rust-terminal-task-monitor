@@ -20,20 +20,16 @@ const _: () = assert!(std::mem::size_of::<FontInfo>() == 84 && std::mem::size_of
 #[link(name = "kernel32")]
 extern "system" {
     fn GetStdHandle(which: u32) -> Handle;
-    fn SetStdHandle(which: u32, h: Handle) -> i32;
     fn GetConsoleMode(h: Handle, mode: *mut u32) -> i32;
     fn SetConsoleMode(h: Handle, mode: u32) -> i32;
     fn GetConsoleScreenBufferInfo(h: Handle, info: *mut ScreenInfo) -> i32;
     fn PeekConsoleInputW(h: Handle, records: *mut InputRecord, len: u32, read: *mut u32) -> i32;
     fn ReadConsoleInputW(h: Handle, records: *mut InputRecord, len: u32, read: *mut u32) -> i32;
-    fn GetConsoleWindow() -> Handle;
     fn GetCurrentConsoleFontEx(h: Handle, maximized: i32, info: *mut FontInfo) -> i32;
     fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
     fn WriteConsoleW(h: Handle, text: *const u16, len: u32, written: *mut u32, reserved: *mut c_void) -> i32;
 }
 
-#[link(name = "user32")]
-extern "system" { fn GetClassNameW(window: Handle, name: *mut u16, len: i32) -> i32; }
 #[link(name = "gdi32")]
 extern "system" {
     fn CreateCompatibleDC(dc: Handle) -> Handle;
@@ -76,9 +72,7 @@ impl Console {
     pub fn has_braille(&self) -> bool {
         // SAFETY: local buffers of the stated size; the GDI objects created here are released here.
         unsafe {
-            let mut class = [0u16; 64];
-            let n = GetClassNameW(GetConsoleWindow(), class.as_mut_ptr(), class.len() as i32).clamp(0, 64) as usize;
-            if String::from_utf16_lossy(&class[..n]) != "ConsoleWindowClass" { return true; }
+            if !crate::font::classic() { return true; }
             let mut font: FontInfo = std::mem::zeroed();
             font.size = std::mem::size_of::<FontInfo>() as u32;
             if GetCurrentConsoleFontEx(self.output, 0, &mut font) == 0 { return false; }
@@ -94,6 +88,23 @@ impl Console {
             DeleteDC(dc);
             count == 1 && glyph[0] != 0xffff
         }
+    }
+    /// Whether the window takes downloadable characters: it says so, with a 7, when asked for its attributes. The answer
+    /// comes as if it had been typed, so it is read whole here.
+    pub fn keeps_drawings(&mut self) -> bool {
+        if !self.write("\x1b[c") { return false; }
+        let (start, mut answer) = (std::time::Instant::now(), String::new());
+        while start.elapsed() < std::time::Duration::from_millis(150) && !answer.ends_with('c') {
+            // SAFETY: reads only after confirming there are events; `kind` says which field is valid.
+            unsafe {
+                let mut record: InputRecord = std::mem::zeroed();
+                let (mut pending, mut read) = (0, 0);
+                if PeekConsoleInputW(self.input, &mut record, 1, &mut pending) == 0 || pending == 0 { std::thread::sleep(std::time::Duration::from_millis(1)); continue; }
+                if ReadConsoleInputW(self.input, &mut record, 1, &mut read) == 0 { return false; }
+                if record.kind == 1 && record.event.key.down != 0 && record.event.key.ch != 0 { answer.extend(char::from_u32(record.event.key.ch.into())); }
+            }
+        }
+        attributes(&answer).is_some_and(|mut all| all.any(|n| n == "7"))
     }
     pub fn size(&self) -> (usize, usize) {
         let mut info = ScreenInfo::default();
@@ -162,19 +173,8 @@ impl Drop for Console {
         unsafe { SetConsoleCtrlHandler(Some(on_signal), 0); SetConsoleMode(self.output, self.old_out); SetConsoleMode(self.input, self.old_in); }
     }
 }
-/// This same program, with the same options, in a new window of the terminal the user has chosen in Windows.
-/// The console of this one must be already closed.
-pub fn open_another() -> std::io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    const NEW_CONSOLE: u32 = 0x10;
-    // SAFETY: plain calls. The new process must use its own console and not the handles of this one, which is about to end.
-    unsafe { for which in [-10i32, -11, -12] { SetStdHandle(which as u32, std::ptr::null_mut()); } }
-    let mut command = std::process::Command::new(std::env::current_exe()?);
-    command.args(std::env::args_os().skip(1)).creation_flags(NEW_CONSOLE);
-    // They describe the window that is closing.
-    for name in ["WT_SESSION", "WT_PROFILE_ID", "TERM_PROGRAM"] { command.env_remove(name); }
-    command.spawn().map(drop)
-}
+/// "ESC [ ? 61 ; 6 ; 7 c": the first one is the kind of terminal, and the rest what it can do.
+fn attributes(answer: &str) -> Option<impl Iterator<Item = &str>> { Some(answer.rsplit_once("\x1b[?")?.1.strip_suffix('c')?.split(';').skip(1)) }
 fn translate(vk: u16, ch: u16, control: u32) -> Option<Input> {
     Some(match vk {
         0x26 => Input::Up, 0x28 => Input::Down, 0x21 => Input::PageUp, 0x22 => Input::PageDown,
@@ -183,4 +183,12 @@ fn translate(vk: u16, ch: u16, control: u32) -> Option<Input> {
         _ if ch >= 32 => Input::Char(char::from_u32(u32::from(ch))?),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test] fn the_window_says_if_it_keeps_drawings() {
+        let has = |answer: &str| super::attributes(answer).is_some_and(|mut all| all.any(|n| n == "7"));
+        assert!(has("\x1b[?61;4;6;7;14;21c") && has("x\x1b[?61;6;7c") && !has("\x1b[?1;0c") && !has("\x1b[?7;0c") && !has("\x1b[?61;6;17c") && !has("") && !has("\x1b[?61;7"));
+    }
 }

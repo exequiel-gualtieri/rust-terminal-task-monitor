@@ -9,14 +9,19 @@ pub enum Colors { Night, Amber, Light, Contrast, Windows }
 /// Auto: braille if the font has it, blocks otherwise.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Drawing { Auto, Braille, Blocks, Ascii }
+/// How speeds are written, here and in the modules: 3.4 MiB/s or 28.5 Mbit/s.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Units { Bytes, Bits }
+impl Units { pub fn code(self) -> &'static str { name(&UNITS, self) } }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Item { Lang, Colors, Drawing, GraphTime, Smooth, Interval, Gpu }
-pub const ITEMS: [Item; 7] = [Item::Lang, Item::Colors, Item::Drawing, Item::GraphTime, Item::Smooth, Item::Interval, Item::Gpu];
+pub enum Item { Lang, Colors, Drawing, GraphTime, Smooth, Interval, Units, Gpu, Font }
+pub const ITEMS: [Item; 9] = [Item::Lang, Item::Colors, Item::Drawing, Item::GraphTime, Item::Smooth, Item::Interval, Item::Units, Item::Gpu, Item::Font];
 
 const LANGS: [(Lang, &str); 2] = [(Lang::En, "en"), (Lang::Es, "es")];
 const COLORS: [(Colors, &str); 5] = [(Colors::Night, "night"), (Colors::Amber, "amber"), (Colors::Light, "light"), (Colors::Contrast, "contrast"), (Colors::Windows, "windows")];
 const DRAWINGS: [(Drawing, &str); 4] = [(Drawing::Auto, "auto"), (Drawing::Braille, "braille"), (Drawing::Blocks, "blocks"), (Drawing::Ascii, "ascii")];
+const UNITS: [(Units, &str); 2] = [(Units::Bytes, "bytes"), (Units::Bits, "bits")];
 const SWITCH: [(bool, &str); 2] = [(true, "yes"), (false, "no")];
 const INTERVALS: [u64; 4] = [500, 1000, 2000, 5000];
 /// From least to most time in the graphs.
@@ -30,11 +35,14 @@ pub struct Settings {
     pub graph_time: usize, // 1 to GRAPH_TIMES
     pub smooth: bool,
     pub interval: u64, // 500 to 5000 ms
+    pub units: Units,
     pub gpu: bool,
+    /// Our font in the classic console, and labels where the terminal can draw them.
+    pub font: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { lang: Lang::En, colors: Colors::Night, drawing: Drawing::Auto, graph_time: 2, smooth: false, interval: 1000, gpu: true }
+        Self { lang: Lang::En, colors: Colors::Night, drawing: Drawing::Auto, graph_time: 2, smooth: false, interval: 1000, units: Units::Bytes, gpu: true, font: true }
     }
 }
 
@@ -61,7 +69,9 @@ impl Settings {
                 "graph_time" => s.graph_time = value.parse().ok().filter(|n| (1..=GRAPH_TIMES).contains(n)).unwrap_or(s.graph_time),
                 "smooth" => s.smooth = find(&SWITCH, &value).unwrap_or(s.smooth),
                 "interval_ms" => s.interval = value.parse().ok().filter(|n| (500..=5000).contains(n)).unwrap_or(s.interval),
+                "units" => s.units = find(&UNITS, &value).unwrap_or(s.units),
                 "gpu" => s.gpu = find(&SWITCH, &value).unwrap_or(s.gpu),
+                "own_font" => s.font = find(&SWITCH, &value).unwrap_or(s.font),
                 _ => {}
             }
         }
@@ -79,7 +89,9 @@ impl Settings {
             "# Time shown in the graphs: 1 (least) to 4 (most)".into(), format!("graph_time = {}", self.graph_time),
             "# Always 30 frames per second, at about twice the CPU cost: yes, no".into(), format!("smooth = {}", name(&SWITCH, self.smooth)),
             "# Time between readings of the process list: 500 to 5000".into(), format!("interval_ms = {}", self.interval),
+            "# Speeds of disks and networks in MiB/s or in Mbit/s: bytes, bits".into(), format!("units = {}", self.units.code()),
             "# Monitor the graphics card (disable collection and display): yes, no".into(), format!("gpu = {}", name(&SWITCH, self.gpu)),
+            "# Own font while the panel is open, in the classic console: yes, no".into(), format!("own_font = {}", name(&SWITCH, self.font)),
             "# Modules that start with the program, one line each: module_NAME = yes".into(),
         ];
         lines.extend(extras.on.iter().map(|id| format!("module_{id} = yes")));
@@ -94,7 +106,9 @@ impl Settings {
             Item::Drawing => self.drawing = turn(&DRAWINGS, self.drawing, forward),
             Item::GraphTime => self.graph_time = (self.graph_time - 1 + if forward { 1 } else { GRAPH_TIMES - 1 }) % GRAPH_TIMES + 1,
             Item::Smooth => self.smooth = !self.smooth,
+            Item::Units => self.units = turn(&UNITS, self.units, forward),
             Item::Gpu => self.gpu = !self.gpu,
+            Item::Font => self.font = !self.font,
             // The file and the command line accept values between these.
             Item::Interval => self.interval = if forward { INTERVALS.into_iter().find(|n| *n > self.interval).unwrap_or(INTERVALS[0]) }
                 else { INTERVALS.into_iter().rev().find(|n| *n < self.interval).unwrap_or(INTERVALS[3]) },
@@ -109,7 +123,9 @@ impl Settings {
             Item::GraphTime => self.graph_time = from.graph_time,
             Item::Smooth => self.smooth = from.smooth,
             Item::Interval => self.interval = from.interval,
+            Item::Units => self.units = from.units,
             Item::Gpu => self.gpu = from.gpu,
+            Item::Font => self.font = from.font,
         }
     }
 }

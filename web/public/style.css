@@ -2,6 +2,7 @@
 @font-face { font-family: Doto; src: url(fonts/doto.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
 @font-face { font-family: Atkinson; src: url(fonts/atkinson.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
 @font-face { font-family: "JetBrains Mono"; src: url(fonts/jetbrains-mono.woff2) format("woff2"); font-display: swap; }
+@font-face { font-family: "Taskmon Symbols"; src: url(fonts/symbols.woff2) format("woff2"); font-display: block; }
 :root {
   --consola: #1a35c4; --hondo: #13278f; --tinta: #0d121c; --papel: #f3f6ff; --sol: #ffd84a; --suave: #cfd8ff;
   --celda: 0.5rem;

@@ -30,7 +30,7 @@ jobs:
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           if ($env:TAG -ne "v$version") { throw "The tag $env:TAG does not match version $version" }
           $zip = "taskmon-$env:TAG-windows-x64.zip"
-          Compress-Archive -Path target/release/taskmon.exe, LICENSE, NOTICE, README.md -DestinationPath $zip
+          Compress-Archive -Path target/release/taskmon.exe, LICENSE, NOTICE, fonts/LICENSE-fonts.txt, README.md -DestinationPath $zip
           "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Set-Content "$zip.sha256" -Encoding ascii
       - name: Certify the origin
         uses: actions/attest-build-provenance@v4

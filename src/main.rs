@@ -1,3 +1,4 @@
+#[cfg(windows)] mod font;
 #[cfg(windows)] mod gpu;
 #[cfg(windows)] mod cpu_detail;
 #[cfg(any(windows, test))] mod module_api;
@@ -23,7 +24,7 @@ fn run()->Result<(),String>{
     use std::{sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},thread,time::{Duration,Instant},io::{self,Write}};
     let mut args=std::env::args().skip(1);
     let mut limit=None;
-    let mut plain=false;let mut idle_fps=15u64;let mut whole=false;let mut local=None::<std::path::PathBuf>;
+    let mut plain=false;let mut idle_fps=15u64;let mut whole=false;let mut local=None::<std::path::PathBuf>;let mut symbols=false;
     // Options apply to this run only: they win over the file and are not saved.
     let (mut given,mut options)=(Vec::new(),Settings::default());
     while let Some(a)=args.next(){
@@ -40,10 +41,13 @@ fn run()->Result<(),String>{
             // Unsigned modules of a folder, to try them before publishing. Only for this run.
             "--local-modules"=>{let folder=std::path::PathBuf::from(args.next().ok_or("Missing folder of local modules")?);
                 if !folder.is_dir(){return Err("The folder of local modules does not exist".into())}local=std::path::absolute(folder).ok();},
+            // Written by --setup-terminal in its profile: that window has our symbols.
+            "--symbols"=>symbols=true,
+            "--setup-terminal"|"--remove-terminal"=>{println!("{}",if a=="--setup-terminal"{font::prepare()}else{font::remove()}?);return Ok(())},
             "--ascii"=>{options.drawing=Drawing::Ascii;given.push(Item::Drawing);},
             "--smooth"=>{options.smooth=true;given.push(Item::Smooth);},
             "--lang"=>{options.lang=match args.next().as_deref(){Some("en")=>Lang::En,Some("es")=>Lang::Es,_=>return Err("--lang: use en or es".into())};given.push(Item::Lang);},
-            "--help"|"-h"=>{println!("taskmon [--ascii] [--lang en|es] [--smooth] [--plain | --once | --samples 1..300] [--interval-ms 500..5000] [--local-modules FOLDER]\nNo arguments: animated panel. Q, Esc or Ctrl+C to quit.\n--ascii: draw with ASCII characters only.\n--smooth: always 30 frames per second. Uses about twice the CPU.\n--lang: panel language. Change it in Settings (S).\n--local-modules: try unsigned modules of your own. Only use a folder you trust.\n--plain: continuous text, no panel. Also used when the output is redirected.\n\nPress S in the panel for the settings. They are saved in taskmon.ini, next to the program;\nthese options win over that file and are not saved.\n\nCopyright (C) 2026 Exequiel Gualtieri. License AGPL-3.0-only. No warranty.");return Ok(())},
+            "--help"|"-h"=>{println!("taskmon [--ascii] [--lang en|es] [--smooth] [--plain | --once | --samples 1..300] [--interval-ms 500..5000] [--local-modules FOLDER]\ntaskmon --setup-terminal | --remove-terminal\nNo arguments: animated panel. Q, Esc or Ctrl+C to quit.\n--ascii: draw with ASCII characters only.\n--smooth: always 30 frames per second. Uses about twice the CPU.\n--lang: panel language. Change it in Settings (S).\n--local-modules: try unsigned modules of your own. Only use a folder you trust.\n--plain: continuous text, no panel. Also used when the output is redirected.\n--setup-terminal: installs a small font of symbols for your user and a profile in Windows Terminal, for the icons.\n--remove-terminal: undoes it.\n\nPress S in the panel for the settings. They are saved in taskmon.ini, next to the program;\nthese options win over that file and are not saved.\n\nCopyright (C) 2026 Exequiel Gualtieri. License AGPL-3.0-only. No warranty.");return Ok(())},
             _=>return Err(format!("Unknown option: {}",model::clean_name(&a))),
         }
     }
@@ -53,7 +57,7 @@ fn run()->Result<(),String>{
     let mut store=if screen.is_some(){Some(Store::open())}else{None};
     let mut start=store.as_ref().map_or(options,|s|s.settings);
     for item in given{start.copy(item,&options);}
-    let live=Arc::new(Live{interval:AtomicU64::new(start.interval),gpu:AtomicBool::new(start.gpu),paused:AtomicBool::new(false)});
+    let live=Arc::new(Live{interval:AtomicU64::new(start.interval),gpu:AtomicBool::new(start.gpu),paused:AtomicBool::new(false),mhz:AtomicU64::new(0)});
 
     // One overwriteable snapshot; no unbounded channel or history.
     let latest=Arc::new(Mutex::new(None::<Snapshot>));
@@ -61,6 +65,7 @@ fn run()->Result<(),String>{
     let (writer,halt,now)=(Arc::clone(&latest),Arc::clone(&stop),Arc::clone(&live));
     let worker=thread::Builder::new().name("read-only-sampler".into()).spawn(move||{
         let mut sampler=Sampler::default();
+        let mut speed=None;
         while !halt.load(Ordering::Acquire){
             if now.paused.load(Ordering::Acquire){
                 sampler=Sampler::default();
@@ -71,6 +76,9 @@ fn run()->Result<(),String>{
             let raw=windows::collect();
             let snapshot=sampler.reconcile(raw,t.elapsed().as_secs_f64()*1000.0);
             if !now.paused.load(Ordering::Acquire){if let Ok(mut slot)=writer.try_lock(){*slot=Some(snapshot);}}
+            // After the list, because opening the counter the first time can take a moment.
+            let mhz=speed.get_or_insert_with(cpu_detail::CpuSpeed::open).as_mut().and_then(cpu_detail::CpuSpeed::read);
+            now.mhz.store(mhz.unwrap_or(0),Ordering::Relaxed);
             // Never catch up with back-to-back samples after a slow sweep.
             let wait=Duration::from_millis(now.interval.load(Ordering::Relaxed)).saturating_sub(t.elapsed()).max(Duration::from_millis(100));
             thread::park_timeout(wait);
@@ -98,18 +106,11 @@ fn run()->Result<(),String>{
 
     if let (Some(view),Some(store))=(&mut screen,&mut store){
         let app=tui::App::new(start,view.has_braille());
-        let reopen=panel(view,app,&latest,&card,&worker,&live,store,idle_fps,whole,local.as_deref());
+        let done=panel(view,app,&latest,&card,&worker,&live,store,idle_fps,whole,local.as_deref(),symbols);
         stop.store(true,Ordering::Release);worker.thread().unpark();
         store.save();
         let _=worker.join();
-        let reopen=reopen?;
-        if reopen{
-            // The settings are already saved, so the new window starts with the same modules.
-            screen=None; // gives the console back
-            let _=&screen;
-            return console::open_another().map_err(|e|format!("Could not open another window: {e}"));
-        }
-        return Ok(());
+        return done;
     }
     drop(screen);
     let mut output=io::BufWriter::new(io::stdout().lock());
@@ -134,7 +135,7 @@ fn run()->Result<(),String>{
 
 /// Settings that the sampling threads follow while running.
 #[cfg(windows)]
-struct Live{interval:std::sync::atomic::AtomicU64,gpu:std::sync::atomic::AtomicBool,paused:std::sync::atomic::AtomicBool}
+struct Live{interval:std::sync::atomic::AtomicU64,gpu:std::sync::atomic::AtomicBool,paused:std::sync::atomic::AtomicBool,mhz:std::sync::atomic::AtomicU64}
 
 /// taskmon.ini, next to the program. Apart from the modules the user downloads, it is the only file written.
 #[cfg(windows)]
@@ -162,22 +163,33 @@ impl Store{
 }
 
 /// Panel loop. The main cost is each repaint of the console, not its size:
-/// Returns true if a module needs the program to open again in a new window.
 /// 15 frames per second at rest and 30 while in use. Only what changes is written.
 /// At rest, graphs and list go in different frames, so the console repaints less.
 #[cfg(windows)]
-fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<Option<model::Snapshot>>,card:&std::sync::Mutex<Option<Option<model::GpuSample>>>,worker:&std::thread::JoinHandle<()>,live:&Live,store:&mut Store,idle_fps:u64,whole:bool,local:Option<&std::path::Path>)->Result<bool,String>{
+fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<Option<model::Snapshot>>,card:&std::sync::Mutex<Option<Option<model::GpuSample>>>,worker:&std::thread::JoinHandle<()>,live:&Live,store:&mut Store,idle_fps:u64,whole:bool,local:Option<&std::path::Path>,symbols:bool)->Result<(),String>{
     use std::{sync::atomic::Ordering,time::{Duration,Instant}};
     const FAST:Duration=Duration::from_millis(33);
     let calm=Duration::from_secs_f64(1.0/idle_fps as f64);
     const ACTIVE:Duration=Duration::from_millis(1500);
     let mut last_input=None::<Instant>;
+    // Before measuring the window, as the font can change its size.
+    let mut own=if app.settings.font{font::Loaded::new()}else{None};
+    let look=|app:&mut tui::App,screen:&mut console::Console,own:&Option<font::Loaded>|{
+        let look=if own.is_some(){tui::Look::Own}else if app.settings.font{font::look(symbols)}else{tui::Look::Plain};
+        if look==tui::Look::Memory{screen.write(tui::DRAWINGS);}
+        // The classic console of Windows 11 also keeps drawings, for the modules. It is asked, as that of Windows 10 does not.
+        app.set_look(look,look==tui::Look::Symbols||look==tui::Look::Own&&screen.keeps_drawings());
+    };
+    look(&mut app,screen,&own);
+    if own.is_some(){app.set_fine(screen.has_braille());}
+    // Windows Terminal may take a moment to adopt a window that Windows opens in it: it is asked once more.
+    let mut again=app.look==tui::Look::Plain;
     let (w,h)=screen.size();
     let mut canvas=tui::Canvas::new(w,h);
     let (mut events,mut text)=(Vec::new(),String::new());
     let mut next=Instant::now();let mut next_size_check=next;let mut next_font_check=next;let mut frame=0u64;
     let (mut ticks,mut next_graph)=(None,next);
-    let mut modules=module_host::Host::new(&store.extras,app.settings.lang,local);
+    let mut modules=module_host::Host::new(&store.extras,app.settings.lang,app.settings.units,local);
     app.theme.clone_from(&store.extras.theme);
     app.enable_cpu_detail();let mut cpu_detail=None::<cpu_detail::CpuDetailSampler>;let mut next_cpu_detail=Instant::now();
     loop{
@@ -194,7 +206,7 @@ fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<
         app.stopped=worker.is_finished();
         let resized=screen.read(&mut events);
         if !events.is_empty(){last_input=Some(now);}
-        for e in events.drain(..){if !app.handle(e,now){return Ok(false)}}
+        for e in events.drain(..){if !app.handle(e,now){return Ok(())}}
         let paused=app.is_paused();
         if live.paused.swap(paused,Ordering::AcqRel)!=paused{
             worker.thread().unpark();ticks=None;
@@ -207,23 +219,28 @@ fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<
             let (on,options)=(modules.on(),modules.options());
             if (&on,&options)!=(&store.extras.on,&store.extras.options){(store.extras.on,store.extras.options)=(on,options);store.pending=Some(now);}
         }
-        modules.set_lang(app.settings.lang);
+        modules.set_context(app.settings.lang,app.settings.units);
+        app.cpu_mhz=match live.mhz.load(Ordering::Relaxed){0=>None,n=>Some(n)};
         modules.poll(now);
-        if modules.reopen(){return Ok(true)}
         if app.cpu_detail_open()&&!paused{
             if cpu_detail.is_none(){cpu_detail=Some(cpu_detail::CpuDetailSampler::new());next_cpu_detail=now;}
             if now>=next_cpu_detail{
                 let d=cpu_detail.as_mut().unwrap().sample();
                 app.ingest_cpu_detail(tui::CpuDetailView{name:d.name,logical:d.logical,physical:d.physical,sockets:d.sockets,base_mhz:d.base_mhz,current_mhz:d.current_mhz,uptime_secs:d.uptime_secs,usages:d.usages,threads:d.threads,handles:d.handles,l1_kb:d.l1_kb,l2_kb:d.l2_kb,l3_kb:d.l3_kb},now);
-                next_cpu_detail=now+Duration::from_secs(1);
+                next_cpu_detail=(next_cpu_detail+tui::GRAPH_PERIOD).max(now);
             }
         }else{cpu_detail=None;}
         if let Some(views)=modules.views(){app.set_modules(views,now);app.set_listing(modules.listing);}
         let changes=app.take_changes();
         if !changes.is_empty(){
+            let own_font=changes.contains(&settings::Item::Font);
             for item in changes{store.settings.copy(item,&app.settings);}
             store.extras.theme.clone_from(&app.theme);
             store.pending=Some(now);
+            if own_font{
+                own=if app.settings.font{font::Loaded::new()}else{None};
+                look(&mut app,screen,&own);app.set_fine(screen.has_braille());
+            }
             if live.gpu.swap(app.settings.gpu,Ordering::AcqRel)!=app.settings.gpu {if let Ok(mut slot)=card.lock(){*slot=None;}}
             if live.interval.swap(app.settings.interval,Ordering::Relaxed)!=app.settings.interval{worker.thread().unpark();}
         }
@@ -234,7 +251,9 @@ fn panel(screen:&mut console::Console,mut app:tui::App,latest:&std::sync::Mutex<
             let (w,h)=screen.size();next_size_check=now+Duration::from_millis(250);
             if (w,h)!=(canvas.width,canvas.height){canvas=tui::Canvas::new(w,h);screen.write("\x1b[0m\x1b[2J");}
         }
-        if now>=next_font_check{app.set_fine(screen.has_braille());next_font_check=now+Duration::from_secs(2);}
+        if now>=next_font_check{
+            if frame>0&&std::mem::take(&mut again){look(&mut app,screen,&own);}
+            app.set_fine(screen.has_braille());next_font_check=now+Duration::from_secs(2);}
         app.draw(&mut canvas,now);
         let lively=app.settings.smooth||last_input.is_some_and(|t|t.elapsed()<ACTIVE);
         canvas.flush_part(&mut text,if whole||lively{tui::Part::All}else{app.part(frame,canvas.height)});

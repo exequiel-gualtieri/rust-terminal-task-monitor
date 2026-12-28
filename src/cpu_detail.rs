@@ -201,6 +201,14 @@ fn current_mhz(logical: usize, groups: u16) -> Option<u32> {
     Some((sum / logical as u64) as u32)
 }
 
+/// Windows gets the use of a processor as 100 minus its idle time. In a quarter of a second that time can come out
+/// slightly longer than the interval, and then it answers with "negative value": the processor was idle.
+fn busy(result: u32, status: u32, value: f64) -> Option<f64> {
+    const NEGATIVE_VALUE: u32 = 0x8000_07d8;
+    if result == NEGATIVE_VALUE || status == NEGATIVE_VALUE { return Some(0.0); }
+    (result == 0 && status <= 1 && value.is_finite()).then(|| value.clamp(0.0, 100.0))
+}
+
 struct UsageQuery {
     // PDH handle encoded as integer; unique ownership and all calls require &mut self or &self.
     query: usize,
@@ -236,10 +244,7 @@ impl UsageQuery {
             let mut value = PdhValue { status: 0, value: 0.0 };
             // SAFETY: counter belongs to live query and output C union contains a double.
             let result = unsafe { PdhGetFormattedCounterValue(counter as Handle, 0x200, null_mut(), &mut value) };
-            if result != 0 || value.status > 1 || !value.value.is_finite() || !(0.0..=100.0).contains(&value.value) {
-                return None;
-            }
-            Some(value.value)
+            busy(result as u32, value.status, value.value)
         }).collect()
     }
 }
@@ -247,6 +252,45 @@ impl Drop for UsageQuery {
     fn drop(&mut self) {
         // SAFETY: this object uniquely owns the query and all its counter handles.
         unsafe { PdhCloseQuery(self.query as Handle); }
+    }
+}
+
+/// Real speed of the processor: the nominal one by its current performance, over 100% with turbo.
+/// The speed that Windows gives directly is usually the nominal one.
+pub struct CpuSpeed { query: Handle, nominal: Handle, performance: Handle }
+impl CpuSpeed {
+    /// None if this Windows does not have the counters.
+    pub fn open() -> Option<Self> {
+        let mut query = null_mut();
+        // SAFETY: null source selects local real-time data; output is writable. Closed on drop.
+        if unsafe { PdhOpenQueryW(null(), 0, &mut query) } != 0 || query.is_null() { return None; }
+        let mut speed = Self { query, nominal: null_mut(), performance: null_mut() };
+        for (path, counter) in [(r"\Processor Information(_Total)\Processor Frequency", &mut speed.nominal), (r"\Processor Information(_Total)\% Processor Performance", &mut speed.performance)] {
+            // SAFETY: owned query, NUL-terminated path and writable handle output.
+            if unsafe { PdhAddEnglishCounterW(query, wide(path).as_ptr(), 0, counter) } != 0 { return None; }
+        }
+        // The first reading is only something to compare with.
+        speed.read();
+        Some(speed)
+    }
+    /// In MHz, since the last reading.
+    pub fn read(&mut self) -> Option<u64> {
+        const DOUBLE_NO_CAP: u32 = 0x8200;
+        // SAFETY: uniquely-owned live query.
+        if unsafe { PdhCollectQueryData(self.query) } != 0 { return None; }
+        let value = |counter: Handle| {
+            let mut value = PdhValue { status: 0, value: 0.0 };
+            // SAFETY: counter belongs to live query and output C union contains a double.
+            let result = unsafe { PdhGetFormattedCounterValue(counter, DOUBLE_NO_CAP, null_mut(), &mut value) };
+            (result == 0 && value.status <= 1 && value.value.is_finite() && value.value > 0.0).then_some(value.value)
+        };
+        Some((value(self.nominal)? * value(self.performance)? / 100.0).round() as u64).filter(|mhz| (1..20_000).contains(mhz))
+    }
+}
+impl Drop for CpuSpeed {
+    fn drop(&mut self) {
+        // SAFETY: this object uniquely owns the query and its counters.
+        unsafe { PdhCloseQuery(self.query); }
     }
 }
 
@@ -310,6 +354,11 @@ mod tests {
     fn rejects_corrupt_topology() {
         assert!(parse_topology(&[0; 8]).is_none());
         assert!(parse_topology(&[1; 7]).is_none());
+    }
+    #[test]
+    fn a_negative_reading_is_an_idle_processor() {
+        assert_eq!((busy(0x8000_07d8, 0, 0.0), busy(0, 0x8000_07d8, 0.0), busy(0, 0, -0.4), busy(0, 1, 100.2)), (Some(0.0), Some(0.0), Some(0.0), Some(100.0)));
+        assert_eq!((busy(0, 0, 12.5), busy(0x8000_07d5, 0, 1.0), busy(0, 0, f64::NAN)), (Some(12.5), None, None));
     }
     #[test]
     fn first_sample_is_baseline() {

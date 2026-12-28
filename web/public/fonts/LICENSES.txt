@@ -1,3 +1,9 @@
+=== Taskmon Symbols (symbols.woff2: only the icons)
+Copyright (c) 2026, Exequiel Gualtieri
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1, copied below.
+
+
 === @fontsource-variable/doto
 Copyright 2024 The Doto Project Authors (https://github.com/oliverlalan/Doto)
 

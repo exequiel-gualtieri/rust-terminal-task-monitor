@@ -1,7 +1,7 @@
 //! Terminal panel: state, animation and drawing. Never touches Windows; it only produces ANSI text.
 use crate::model::{GpuSample, Snapshot};
-use crate::module_api::{Cells, Datum, Graph, Listing, Request, Status, View};
-use crate::settings::{Colors, Drawing, Item, Lang, Settings, GRAPH_TIMES, ITEMS};
+use crate::module_api::{Cells, Chart, Datum, Glyph, Dots, Graph, Highlight, Icon, Listing, Mark, Request, Status, View, GROUP};
+use crate::settings::{Colors, Drawing, Item, Lang, Settings, Units, GRAPH_TIMES, ITEMS};
 use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write;
@@ -55,9 +55,12 @@ pub const GRAPH_PERIOD: Duration = Duration::from_millis(250);
 /// Seconds per column of dots; each cell has two. Changed with + and -.
 const ZOOM: [f64; GRAPH_TIMES] = [0.0625, 0.125, 0.25, 0.5];
 const HISTORY: usize = 4096;
+/// The same for each processor in the CPU view: the longest time that fits in a wide cell.
+const CPU_HISTORY: usize = 600;
 const SCROLL_HOLD: Duration = Duration::from_millis(1500);
 /// Bits of a braille cell: each side, from the bottom up.
 const DOTS: [[u32; 4]; 2] = [[0x40, 0x04, 0x02, 0x01], [0x80, 0x20, 0x10, 0x08]];
+const PROGRAM: &str = "RUST TERMINAL TASK MONITOR";
 const SEARCH_MAX: usize = 24;
 /// Width of the small graph of a module when it only has one line.
 const SPARK: usize = 8;
@@ -68,6 +71,8 @@ const MODULE_GRAPH: usize = 20;
 const MODULE_DELAY: f64 = 1.5;
 /// Narrowest box of a module.
 const BOX: usize = 30;
+/// Large values change four times per second: with every frame they could not be read.
+const LARGE_PERIOD: Duration = Duration::from_millis(250);
 const FRESH_SECS: f64 = 3.0;
 const SETTINGS_WIDTH: usize = 45;
 pub const MIN_WIDTH: usize = 56;
@@ -91,21 +96,56 @@ struct Cell { ch: char, fg: Rgb, bg: Rgb }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Part { All, Above(usize), Below(usize) }
 
-pub struct Canvas { pub width: usize, pub height: usize, theme: Theme, cells: Vec<Cell>, sent: Vec<Cell> }
+pub struct Canvas { pub width: usize, pub height: usize, theme: Theme, /* ends and separator of the labels, if a module gives them */ label: Option<[char; 3]>, /* top left, top right, bottom left, bottom right */ corners: Option<[char; 4]>, own_dots: bool, memory: bool, /* what the window has to receive before the next cells */ before: String, cells: Vec<Cell>, sent: Vec<Cell> }
 impl Canvas {
     pub fn new(width: usize, height: usize) -> Self {
         let blank = Cell { ch: ' ', fg: NIGHT.text, bg: NIGHT.bg };
-        Self { width, height, theme: NIGHT, cells: vec![blank; width * height], sent: Vec::new() }
+        Self { width, height, theme: NIGHT, label: None, corners: None, own_dots: false, memory: false, before: String::new(), cells: vec![blank; width * height], sent: Vec::new() }
     }
     fn clear(&mut self) { self.cells.fill(Cell { ch: ' ', fg: self.theme.text, bg: self.theme.bg }); }
+    fn near(c: Rgb) -> Rgb { (c.0 / 6 * 6 + 1, c.1 / 6 * 6 + 1, c.2 / 6 * 6 + 1) }
     fn put(&mut self, x: usize, y: usize, ch: char, fg: Rgb, bg: Rgb) {
         // Invisible color changes are not worth sending the cell again.
-        let q = |c: Rgb| (c.0 / 6 * 6 + 1, c.1 / 6 * 6 + 1, c.2 / 6 * 6 + 1);
-        let (fg, bg) = (q(fg), q(bg));
+        let (fg, bg) = (Self::near(fg), Self::near(bg));
         if x < self.width && y < self.height { self.cells[y * self.width + x] = Cell { ch, fg, bg }; }
     }
     fn fill(&mut self, x: usize, y: usize, w: usize, h: usize, bg: Rgb) {
         for j in y..y + h { for i in x..x + w { self.put(i, j, ' ', self.theme.text, bg); } }
+    }
+    fn bg(&self, x: usize, y: usize) -> Rgb { if x < self.width && y < self.height { self.cells[y * self.width + x].bg } else { self.theme.bg } }
+    /// Title with a space at each side. With labels, the ends go in those two, so both take the same.
+    fn tag(&mut self, x: usize, y: usize, max: usize, s: &str, fg: Rgb) { self.block(x, y, max, s, fg, false); }
+    /// The same, in full color.
+    fn block(&mut self, x: usize, y: usize, max: usize, s: &str, fg: Rgb, solid: bool) {
+        let Some([left, right, _]) = self.label.filter(|_| max > 2) else { return self.text(x, y, max, &format!(" {s} "), fg) };
+        let long = s.chars().count().min(max - 2);
+        let (first, last) = (self.bg(x, y), self.bg(x + long + 1, y));
+        let fill = if solid { fg } else { mix(first, fg, 0.28) };
+        self.put(x, y, left, fill, first);
+        self.fill(x + 1, y, long, 1, fill);
+        self.text(x + 1, y, long, s, if solid { self.theme.bg } else { fg });
+        self.put(x + long + 1, y, right, fill, last);
+    }
+    /// A name in full color joined to a softer one. The separator takes `gap` columns.
+    fn pair(&mut self, x: usize, y: usize, (a, b): (&str, &str), gap: usize, fg: Rgb) {
+        let Some([_, _, join]) = self.label else { return };
+        let (at, long) = (x + 1 + a.chars().count(), b.chars().count());
+        let soft = mix(self.bg(x, y), fg, 0.28);
+        let last = self.bg(at + gap + long, y);
+        self.block(x, y, a.chars().count() + 2, a, fg, true);
+        self.put(at, y, join, fg, soft);
+        self.fill(at + 1, y, gap - 1 + long, 1, soft);
+        self.text(at + gap, y, long, b, self.theme.text);
+        if let Some([_, right, _]) = self.label { self.put(at + gap + long, y, right, soft, last); }
+    }
+    /// A key and what it does. Returns the columns that it takes with the space after it, or None if it does not fit.
+    fn key(&mut self, x: usize, y: usize, key: &str, what: &str) -> Option<usize> {
+        let (a, b) = (key.chars().count(), what.chars().count());
+        let need = a + b + if self.label.is_some() { 4 } else { 3 };
+        if x + need > self.width { return None; }
+        let th = self.theme;
+        if self.label.is_some() { self.pair(x, y, (key, what), 1, th.accent); } else { self.text(x, y, a, key, th.accent); self.text(x + a + 1, y, b, what, th.muted); }
+        Some(need)
     }
     /// Writes at most `max` columns and keeps the existing background.
     fn text(&mut self, x: usize, y: usize, max: usize, s: &str, fg: Rgb) {
@@ -114,7 +154,7 @@ impl Canvas {
                 let cell = &mut self.cells[y * self.width + x + i];
                 cell.fg = fg;
                 // Double-width characters would break the row. Icon fonts use the private area, one cell each.
-                cell.ch = if ch.is_control() || ch >= '\u{1100}' && !matches!(ch, '\u{2000}'..='\u{26ff}' | '\u{e000}'..='\u{f8ff}') { '?' } else { ch };
+                cell.ch = if ch.is_control() || ch >= '\u{1100}' && !matches!(ch, '\u{2000}'..='\u{26ff}' | '\u{e000}'..='\u{f8ff}' | FIRST_DRAWING..=LAST_DRAWING) { '?' } else { ch };
             }
         }
     }
@@ -122,11 +162,32 @@ impl Canvas {
         let n = s.chars().count().min(max);
         self.text(right.saturating_sub(n), y, n, s, fg);
     }
+    /// Changes what the window has in memory for its characters. An icon takes two: its own and the space after it.
+    fn from_memory(&mut self, places: &mut Places, drawings: &[(String, String, Dots)]) {
+        let mut before = std::mem::take(&mut self.before);
+        let line = Self::near(self.theme.text);
+        for i in 0..self.cells.len() {
+            let Cell { ch, fg, .. } = self.cells[i];
+            let of = |n: u32| char::from_u32(n).unwrap_or(' ');
+            // The line of a trend has its color and shapes that do not fit: all of it stays as it is.
+            if let '\u{2800}'..='\u{28ff}' = ch { if fg == line || !self.memory { continue; } if let Some(n) = filled(ch as u32 - 0x2800) { self.cells[i].ch = of(MEMORY + n); } }
+            else if (FIRST_DRAWING..=LAST_DRAWING).contains(&ch) || self.memory && ICONS.contains(&ch) {
+                let dots = drawings.get((ch as usize).wrapping_sub(FIRST_DRAWING as usize)).map(|d| d.2);
+                let Some(n) = places.find(ch, dots, &mut before) else { self.cells[i].ch = ' '; continue };
+                self.cells[i].ch = of(n);
+                if (i + 1) % self.width != 0 && self.cells[i + 1].ch == ' ' { (self.cells[i + 1].ch, self.cells[i + 1].fg) = (of(n + 1), fg); }
+            }
+        }
+        self.before = before;
+    }
     #[allow(dead_code)] // for the demos, which always send everything
     pub fn flush(&mut self, out: &mut String) { self.flush_part(out, Part::All); }
     /// Writes only the changes above or below a row. The rest waits for a later call.
     pub fn flush_part(&mut self, out: &mut String, part: Part) {
         out.clear();
+        out.push_str(&self.before);
+        self.before.clear();
+        let mut started = false;
         let full = self.sent.len() != self.cells.len();
         let (mut colors, mut cursor) = (None, None);
         let split = |y: usize| (y * self.width).min(self.cells.len());
@@ -142,7 +203,7 @@ impl Canvas {
                 if old.ch==cell.ch&&old.bg==cell.bg&&(cell.ch==' '||old.fg==cell.fg){continue}
             }
             let (x,y)=(i%self.width,i/self.width);
-            if out.is_empty(){out.push_str("\x1b[?2026h");}
+            if !started{out.push_str("\x1b[?2026h");started=true;}
             if cursor!=Some((x,y)){
                 #[cfg(windows)]
                 if let Some((cx,cy))=cursor.filter(|(cx,cy)|*cy==y&&*cx<x&&*cx<self.width){
@@ -165,10 +226,10 @@ impl Canvas {
                 {let _=write!(out,"\x1b[38;2;{};{};{};48;2;{};{};{}m",f.0,f.1,f.2,b.0,b.1,b.2);}
                 colors=Some((f,b));
             }
-            out.push(cell.ch);
+            out.push(match cell.ch { ch @ '\u{2800}'..='\u{28ff}' if self.own_dots => char::from_u32(ch as u32 + OWN_DOTS).unwrap_or(ch), ch => ch });
             cursor = Some((x + 1, y));
         }
-        if !out.is_empty() { out.push_str("\x1b[?2026l"); }
+        if started { out.push_str("\x1b[?2026l"); }
         if full { self.sent.clone_from(&self.cells); } else { self.sent[range.clone()].copy_from_slice(&self.cells[range]); }
     }
 }
@@ -188,6 +249,133 @@ struct Row {
     shown_cpu: f64, shown_gpu: f64, shown_ram: f64, born: Option<Instant>, icon: Option<char>,
 }
 
+/// What the window can draw besides ordinary text.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+#[allow(dead_code)] // the website and the demo only use the first one
+pub enum Look {
+    #[default] Plain,
+    /// Labels and round corners, which Windows Terminal draws by itself with any font.
+    Shapes,
+    /// Our font: also icons.
+    Own,
+    /// Our drawings in the memory of the window, which has room for a few: icons, and the dots of a filled graph.
+    Memory,
+    /// Icons too, with our font as the second one: its dots are asked for by other codes, as the first font has its own.
+    Symbols,
+}
+/// First character that a window keeps in memory, and where the icons start after the 24 ways of filling a cell from below.
+/// The order is the one of fonts/terminal.txt.
+const MEMORY: u32 = 0xef20;
+const MEMORY_ICONS: u32 = MEMORY + 24;
+/// Sent once to a window that keeps our drawings: nothing is installed, and they go with it.
+#[cfg(any(windows, test))]
+pub const DRAWINGS: &str = include_str!("../fonts/terminal.txt");
+/// The drawings of the modules, in the cells of a frame. The window never sees these codes.
+const FIRST_DRAWING: char = '\u{f0000}';
+const LAST_DRAWING: char = '\u{f0fff}';
+/// The window has 96 places, and an icon takes two. They are shared by what is on the screen: a drawing that is not there
+/// gives its place to another one. With `Look::Memory` the first 24 and the last ones are for the graphs, and our icons
+/// start in the others. In the rest, our icons are in the font and all the places are for the modules.
+struct Places { first: u32, all: Vec<Place>, frame: u64 }
+#[derive(Clone)]
+struct Place { icon: char, dots: Option<Dots>, used: u64 }
+impl Places {
+    fn new(look: Look) -> Self {
+        let place = |icon| Place { icon, dots: None, used: 0 };
+        if look == Look::Memory { Self { first: MEMORY_ICONS, all: ICONS.map(place).collect(), frame: 4 } } else { Self { first: MEMORY, all: vec![place(' '); 48], frame: 4 } }
+    }
+    /// Code of the first half of an icon, which is sent to the window if it is not there. None if there is no place.
+    fn find(&mut self, icon: char, dots: Option<Dots>, before: &mut String) -> Option<u32> {
+        let code = |i: usize| self.first + i as u32 * 2;
+        if let Some(i) = self.all.iter().position(|p| p.icon == icon) {
+            let new = self.all[i].dots != dots;
+            self.all[i] = Place { icon, dots, used: self.frame };
+            if new { send(before, code(i) - MEMORY, icon, dots); }
+            return Some(code(i));
+        }
+        // Not one of the last frames, as each may have sent only a part of the window.
+        let i = (0..self.all.len()).min_by_key(|i| self.all[*i].used).filter(|i| self.all[*i].used + 3 < self.frame)?;
+        self.all[i] = Place { icon, dots, used: self.frame };
+        send(before, code(i) - MEMORY, icon, dots);
+        Some(code(i))
+    }
+}
+/// One icon for two places, in the format of tools/make-font.py. The others stay.
+fn send(out: &mut String, place: u32, icon: char, dots: Option<Dots>) {
+    let _ = write!(out, "\x1bP1;{place};1;16;1;2;32;1{{ @");
+    if let Some(dots) = dots {
+        for half in [16, 0] {
+            for line in 0..6 {
+                for x in (0..16).rev() { out.push(char::from(63 + (0..6).filter(|k| dots.get(line * 6 + k).is_some_and(|row| row >> (half + x) & 1 == 1)).fold(0u8, |all, k| all | 1 << k))); }
+                if line < 5 { out.push('/'); }
+            }
+            if half == 16 { out.push(';'); }
+        }
+    } else {
+        #[cfg(any(windows, test))]
+        {
+            let cells = DRAWINGS.split_once("{ @").map_or("", |d| d.1).trim_end_matches("\x1b\\");
+            let from = 24 + (icon as usize - *ICONS.start() as usize) * 2;
+            for (i, cell) in cells.split(';').skip(from).take(2).enumerate() { if i > 0 { out.push(';'); } out.push_str(cell); }
+        }
+        #[cfg(not(any(windows, test)))]
+        let _ = icon;
+    }
+    out.push_str("\x1b\\");
+}
+const ICONS: std::ops::RangeInclusive<char> = '\u{e900}'..='\u{e922}';
+/// The upper half of a cell, after the icons: with it, the large numbers can be made of whole dots.
+const UPPER: u32 = DOTS[0][2] | DOTS[0][3] | DOTS[1][2] | DOTS[1][3];
+/// Which of them is a braille character, if it is one.
+const fn filled(bits: u32) -> Option<u32> {
+    if bits == UPPER { return Some(MEMORY_ICONS - MEMORY + 70); }
+    let (mut left, mut right, mut k) = (0, 0, 0);
+    while k < 4 { if bits & DOTS[0][k] != 0 { left = k + 1; } if bits & DOTS[1][k] != 0 { right = k + 1; } k += 1; }
+    let (mut all, mut k) = (0, 0);
+    while k < 4 { if k < left { all |= DOTS[0][k]; } if k < right { all |= DOTS[1][k]; } k += 1; }
+    if all == bits && bits != 0 { Some((left * 5 + right - 1) as u32) } else { None }
+}
+/// Where our font has its dots, for `Look::Symbols` (tools/make-font.py).
+const OWN_DOTS: u32 = 0xec00 - 0x2800;
+/// Icons for the parts of the panel and for kinds of programs, never the logo of one. All are in our font, in the order of
+/// tools/make-font.py. The names go in lower case and without ".exe".
+const PARTS: [(&str, char); 4] = [("cpu", '\u{e900}'), ("gpu", '\u{e901}'), ("ram", '\u{e902}'), ("process", '\u{e903}')];
+const PROGRAMS: [(char, &str); 25] = [
+    ('\u{e90b}', "chrome firefox msedge msedgewebview2 opera brave vivaldi"), // globe
+    ('\u{e90c}', "explorer"), // folder
+    ('\u{e90d}', "cmd conhost openconsole windowsterminal wezterm-gui alacritty wsl wslhost powershell pwsh"), // terminal
+    ('\u{e90e}', "code devenv python pythonw node cargo rustc rust-analyzer java javaw"), // code
+    ('\u{e912}', "git git-remote-https"), // branch
+    ('\u{e90f}', "spotify"), // music
+    ('\u{e910}', "steam steamwebhelper"), // game
+    ('\u{e911}', "slack telegram whatsapp ms-teams teams discord"), // talk
+    ('\u{e903}', "svchost services runtimebroker dllhost taskhostw"), // gear
+    ('\u{e922}', "system registry smss csrss wininit winlogon lsass"), // layers
+    ('\u{e921}', "audiodg"), // speaker
+    ('\u{e913}', "msmpeng mpdefendercoreservice nissrv securityhealthservice securityhealthsystray"), // shield
+    ('\u{e914}', "searchhost searchindexer searchapp everything"), // magnifier
+    ('\u{e915}', "dwm sihost shellexperiencehost startmenuexperiencehost applicationframehost"), // window
+    ('\u{e916}', "obs64 zoom"), // camera
+    ('\u{e917}', "vlc mpv"), // play
+    ('\u{e918}', "notepad notepad++ winword acrobat acrord32"), // sheet
+    ('\u{e919}', "taskmgr perfmon"), // bars
+    ('\u{e91a}', "taskmon"), // pulse
+    ('\u{e91b}', "excel"), // table
+    ('\u{e91c}', "powerpnt"), // slides
+    ('\u{e91d}', "outlook olk thunderbird"), // letter
+    ('\u{e91e}', "onedrive dropbox googledrivefs"), // cloud
+    ('\u{e91f}', "postgres mysqld sqlservr"), // cylinders
+    ('\u{e920}', "spoolsv"), // printer
+];
+/// Ends of the labels and what goes between a key and what it does, and the round corners.
+const LABEL: [char; 3] = ['\u{e0b6}', '\u{e0b4}', '\u{e0b0}'];
+const CORNERS: [char; 4] = ['╭', '╮', '╰', '╯'];
+fn own_icon(key: &str) -> Option<char> {
+    if let Some((_, icon)) = PARTS.iter().find(|p| p.0 == key) { return Some(*icon); }
+    let name = key.strip_prefix("exe:")?;
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    PROGRAMS.iter().find(|p| p.1.split(' ').any(|n| n == name)).map(|p| p.0)
+}
 /// What happens to the settings when they change.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Storage { None, Saved, Failed }
@@ -205,7 +393,7 @@ pub struct CpuDetailView {
 }
 /// Position of each area in the last frame, to translate clicks.
 #[derive(Default, Clone, Copy)]
-struct Layout { list_y: usize, list_h: usize, pid_x: usize, cpu_x: usize, gpu_x: usize, ram_x: usize, extra_x: usize, list_w: usize, set: Rows, settings_toggle: Option<(usize, usize, usize)>, cpu_graph:Option<(usize,usize,usize,usize)> }
+struct Layout { list_y: usize, list_h: usize, pid_x: usize, cpu_x: usize, gpu_x: usize, ram_x: usize, extra_x: usize, list_w: usize, set: Rows, settings_toggle: Option<(usize, usize, usize)>, cpu_graph:Option<(usize,usize,usize,usize)>, /* line with the way back */ back: Option<usize> }
 /// Settings rows: `first` is the one at `y`, and each takes `step` lines. Values start at `value_x`.
 #[derive(Default, Clone, Copy)]
 struct Rows { x: usize, y: usize, value_x: usize, step: usize, first: usize, count: usize }
@@ -250,6 +438,11 @@ pub struct App {
     /// Row chosen in the settings panel, if it is open.
     editing: Option<usize>,
     fine: bool,
+    pub look: Look,
+    /// The window keeps drawings in its memory. Always with `Look::Memory`.
+    pub keeps: bool,
+    places: Option<Places>,
+    drawings: Vec<(String, String, Dots)>,
     epoch: Option<Instant>,
     pub stopped: bool,
     layout: Layout,
@@ -260,6 +453,13 @@ pub struct App {
     levels: HashMap<(String, usize), VecDeque<f64>>,
     /// Same for its large graphs, with the scale of each one.
     graphs: HashMap<(String, usize), (VecDeque<(Instant, f64)>, f64)>,
+    /// Real speed of the processor.
+    pub cpu_mhz: Option<u64>,
+    /// Module whose detailed view is open, and where to click to open each one.
+    view: Option<String>,
+    view_areas: Vec<(usize, usize, usize, usize, String)>,
+    /// Last large value of each graph and when it was read.
+    large: HashMap<&'static str, (Instant, String)>,
     listing: Listing,
     requests: Vec<Request>,
     cpu_detail_enabled:bool, cpu_detail_open:bool, cpu_detail:Option<CpuDetailView>, cpu_histories:Vec<VecDeque<(Instant,f64)>>, cpu_page:usize,
@@ -271,7 +471,7 @@ impl App {
             target_cpu: 0.0, target_gpu: 0.0, target_ram: 0.0, shown_cpu: 0.0, shown_gpu: 0.0, shown_ram: 0.0, cpu_ceiling: 20.0, gpu_ceiling: 20.0, memory: None, sequence: 0, sample_ms: 0.0, partial: 0, truncated: false, incomplete: false,
             last_sample: None, sort: Sort::Cpu, descending: true, selected: None, top: 0, shown_top: 0.0,
             last_scroll: None, paused: None, graph_clock: None,
-            settings, theme: String::new(), column: None, changes: Vec::new(), storage: Storage::None, editing: None, fine, epoch: None, stopped: false, layout: Layout::default(), last_tick: None, modules: None, levels: HashMap::new(), graphs: HashMap::new(), listing: Listing::Idle, requests: Vec::new(), cpu_detail_enabled:false,cpu_detail_open:false,cpu_detail:None,cpu_histories:Vec::new(),cpu_page:0 }
+            settings, theme: String::new(), column: None, changes: Vec::new(), storage: Storage::None, editing: None, fine, look: Look::Plain, keeps: false, places: None, drawings: Vec::new(), epoch: None, stopped: false, layout: Layout::default(), last_tick: None, modules: None, levels: HashMap::new(), graphs: HashMap::new(), cpu_mhz: None, view: None, view_areas: Vec::new(), large: HashMap::new(), listing: Listing::Idle, requests: Vec::new(), cpu_detail_enabled:false,cpu_detail_open:false,cpu_detail:None,cpu_histories:Vec::new(),cpu_page:0 }
     }
 
     pub fn ingest(&mut self, s: Snapshot, now: Instant) {
@@ -354,6 +554,15 @@ impl App {
         }
         self.levels.retain(|(id, i), _| modules.iter().any(|m| m.card.id == *id && m.status == Status::On && m.output.data.get(*i).is_some_and(Option::is_some)));
         self.graphs.retain(|(id, i), _| modules.iter().any(|m| m.card.id == *id && m.status == Status::On && m.output.graphs.get(*i).is_some_and(Option::is_some)));
+        // A drawing keeps its number while the panel is open, so that nothing on the screen changes.
+        for m in modules.iter().filter(|m| m.status == Status::On) {
+            for (name, dots) in &m.output.drawings {
+                match self.drawings.iter_mut().find(|d| d.0 == m.card.id && d.1 == *name) {
+                    Some(d) => d.2 = *dots,
+                    None => if self.drawings.len() <= LAST_DRAWING as usize - FIRST_DRAWING as usize { self.drawings.push((m.card.id.clone(), name.clone(), *dots)); }
+                }
+            }
+        }
         self.modules = Some(modules);
         for i in 0..self.rows.len() { self.rows[i].icon = self.process_icon(&self.rows[i].name); }
         let column = self.working().find_map(|m| m.output.column.clone());
@@ -381,13 +590,22 @@ impl App {
     }
     fn modules(&self) -> &[View] { self.modules.as_deref().unwrap_or(&[]) }
     fn working(&self) -> impl Iterator<Item = &View> { self.modules().iter().filter(|m| m.status == Status::On) }
-    /// Symbol that some module gives to a part of the panel. Without modules there are none.
+    /// Symbol for a part of the panel, a program (`exe:name`) or a module, which brings its own. Modules can change ours.
     fn icon(&self, key: &str) -> Option<char> {
         if self.style() == Style::Ascii { return None; }
-        self.working().find_map(|m| m.output.icons.get(key).copied())
+        let ours = matches!(self.look, Look::Own | Look::Symbols | Look::Memory);
+        // Of the private area, only what is in our font. The rest would be seen as empty boxes.
+        let has = |icon: &char| if ICONS.contains(icon) { ours } else if *icon >= FIRST_DRAWING { self.keeps } else { !matches!(icon, '\u{e000}'..='\u{f8ff}') };
+        let of = |m: &View, icon: &Icon| match icon {
+            Icon::Char(ch) => Some(*ch),
+            Icon::Drawing(name) => self.drawings.iter().position(|d| d.0 == m.card.id && d.1 == *name).and_then(|i| char::from_u32(FIRST_DRAWING as u32 + i as u32)),
+        };
+        // What the window cannot draw leaves its place to the next one, up to ours.
+        self.working().filter_map(|m| m.output.icons.get(key).and_then(|i| of(m, i))).find(has)
+            .or_else(|| { let id = key.strip_prefix("module:")?; let m = self.modules().iter().find(|m| m.card.id == id)?; of(m, m.output.symbol.as_ref()?).filter(has) })
+            .or_else(|| own_icon(key).filter(has))
     }
     fn process_icon(&self, name: &str) -> Option<char> {
-        if self.working().all(|m| m.output.icons.is_empty()) { return None; }
         self.icon(&format!("exe:{}", name.to_lowercase())).or_else(|| self.icon("process"))
     }
     fn with_icon(&self, key: &str, text: &str) -> String { self.icon(key).map_or(text.into(), |icon| format!("{icon} {text}")) }
@@ -404,8 +622,12 @@ impl App {
         let next = (now + if forward { 1 } else { count - 1 }) % count;
         if next < THEMES.len() { self.settings.colors = THEMES[next]; self.theme.clear(); } else { self.theme.clone_from(&extra[next - THEMES.len()]); }
     }
-    /// Facts of the modules for one of the graphs of the program.
-    fn detail(&self, key: &str) -> String { self.working().filter_map(|m| m.output.details.get(key).cloned()).collect::<Vec<_>>().join(" | ") }
+    /// Facts for one of the graphs of the program: the speed of the CPU, and those of the modules.
+    fn detail(&self, key: &str) -> String {
+        let speed = self.speed().filter(|_| key == "cpu");
+        speed.into_iter().chain(self.working().filter_map(|m| m.output.details.get(key).cloned())).collect::<Vec<_>>().join(" | ")
+    }
+    fn speed(&self) -> Option<String> { self.cpu_mhz.map(|mhz| format!("{:.2} GHz", mhz as f64 / 1000.0)) }
     fn own(&self, texts: &[String; 2]) -> String { texts[usize::from(self.settings.lang == Lang::Es)].clone() }
     /// The font of the terminal may change while running.
     pub fn set_fine(&mut self, fine: bool) { self.fine = fine; }
@@ -435,18 +657,19 @@ impl App {
         self.cpu_histories.resize_with(detail.usages.len().min(256),VecDeque::new);
         for (history,value) in self.cpu_histories.iter_mut().zip(&detail.usages){
             if let Some(v)=value.filter(|v|v.is_finite()){history.push_back((now,v.clamp(0.0,100.0)));}
-            while history.len()>61 {history.pop_front();}
+            while history.len()>CPU_HISTORY {history.pop_front();}
         }
         self.cpu_detail=Some(detail);
     }
     fn drawer_rows(&self) -> Vec<DrawerRow> {
         let mut rows: Vec<_> = ITEMS.iter().copied().map(DrawerRow::Setting).collect();
         if let Some(modules) = &self.modules {
+            // What a module lets the user choose is one more setting, next to those of the program.
+            for (i, m) in modules.iter().enumerate().filter(|(_, m)| m.status == Status::On) { rows.extend((0..m.output.options.len()).map(|o| DrawerRow::Option(i, o))); }
             rows.extend([DrawerRow::Spacer, DrawerRow::Header]);
             for (i, m) in modules.iter().enumerate() {
                 rows.push(DrawerRow::Module(i));
                 if m.update.is_some() && matches!(m.status, Status::On | Status::Off) { rows.push(DrawerRow::Update(i)); }
-                if m.status == Status::On { rows.extend((0..m.output.options.len()).map(|o| DrawerRow::Option(i, o))); }
                 if m.status == Status::On { rows.extend((0..m.output.actions.len()).map(|a| DrawerRow::Action(i, a))); }
                 if !m.output.note.is_empty() { rows.push(DrawerRow::Note(i)); }
             }
@@ -596,12 +819,26 @@ impl App {
                 Input::Escape|Input::Char('i'|'I')|Input::Click(0..=17,0)=>self.toggle_cpu_detail(),
                 Input::Char('s'|'S')=>{self.toggle_cpu_detail();self.editing=Some(0);},
                 Input::Char(' ')=>self.toggle_pause(now),
+                Input::Char('+')=>if self.settings.graph_time>1{self.change(Item::GraphTime,false);},
+                Input::Char('-')=>if self.settings.graph_time<GRAPH_TIMES{self.change(Item::GraphTime,true);},
                 Input::Down|Input::PageDown|Input::Right=>self.cpu_page=self.cpu_page.saturating_add(1),
                 Input::Up|Input::PageUp|Input::Left=>self.cpu_page=self.cpu_page.saturating_sub(1),
                 Input::Wheel(n)=>self.cpu_page=self.cpu_page.saturating_add_signed(n as isize),
                 _=>{}
             }
             return true
+        }
+        if self.view().is_some() {
+            match input {
+                Input::Quit | Input::Char('q' | 'Q') => return false,
+                Input::Escape => self.view = None,
+                Input::Click(0..=10, y) if self.layout.back == Some(y) => self.view = None,
+                Input::Char('s' | 'S') => { self.view = None; self.editing = Some(0); }
+                Input::Char(' ') => self.toggle_pause(now),
+                Input::Char(n @ '1'..='9') => { let open = self.view.take(); self.open_view(n); if self.view == open { self.view = None; } }
+                _ => {}
+            }
+            return true;
         }
         if self.typing && self.type_search(input) { return true; }
         let page = self.layout.list_h.max(1) as isize;
@@ -637,8 +874,7 @@ impl App {
             Input::Char('g' | 'G') => if self.has_gpu() { self.set_sort(Sort::Gpu) },
             Input::Char('e' | 'E') => if self.column.is_some() { self.set_sort(Sort::Module) },
             Input::Char('v' | 'V') => self.change(Item::Gpu, true),
-            Input::Char('a' | 'A') => { self.settings.drawing = if self.style() == Style::Ascii { Drawing::Auto } else { Drawing::Ascii }; self.changed(Item::Drawing); }
-            Input::Char('d' | 'D') => { self.settings.drawing = if self.style() == Style::Fine { Drawing::Blocks } else { Drawing::Braille }; self.changed(Item::Drawing); }
+            Input::Char(n @ '1'..='9') if self.editing.is_none() => self.open_view(n),
             Input::Char('+') => if self.settings.graph_time > 1 { self.change(Item::GraphTime, false); },
             Input::Char('-') => if self.settings.graph_time < GRAPH_TIMES { self.change(Item::GraphTime, true); },
             Input::Char(' ') => self.toggle_pause(now),
@@ -662,6 +898,9 @@ impl App {
                         }
                     }
                     return true;
+                }
+                if self.editing.is_none() {
+                    if let Some(area) = self.view_areas.iter().find(|a| (a.0..a.0 + a.2).contains(&x) && (a.1..a.1 + a.3).contains(&y)) { self.view = Some(area.4.clone()); return true; }
                 }
                 if self.editing.is_none()&&self.cpu_detail_enabled&&l.cpu_graph.is_some_and(|(gx,gy,gw,gh)|(gx..gx+gw).contains(&x)&&(gy..gy+gh).contains(&y)){self.toggle_cpu_detail();return true}
                 if l.list_h == 0 || x >= l.list_w { return true; }
@@ -699,14 +938,30 @@ impl App {
     /// Part of frame `n` to send at rest: two of graphs for each one of the list.
     pub fn part(&self, n: u64, height: usize) -> Part {
         // The settings drawer and the CPU view cross both areas.
-        if self.editing.is_some() || self.cpu_detail_open() || self.is_paused() { return Part::All; }
-        let y = panel_height(height) + 1;
+        if self.editing.is_some() || self.cpu_detail_open() || self.view().is_some() || self.is_paused() { return Part::All; }
+        let y = under_panels(height);
         if n % 3 == 2 { Part::Below(y) } else { Part::Above(y) }
     }
 
     pub fn draw(&mut self, c: &mut Canvas, now: Instant) {
+        c.memory = self.look == Look::Memory;
+        self.paint(c, now);
+        if !c.memory && (!self.keeps || self.drawings.is_empty()) { return; }
+        let look = self.look;
+        let places = self.places.get_or_insert_with(|| Places::new(look));
+        places.frame += 1;
+        c.from_memory(places, &self.drawings);
+    }
+    /// What this window can draw, once it has been asked. It starts with an empty memory.
+    pub fn set_look(&mut self, look: Look, keeps: bool) { (self.look, self.keeps, self.places) = (look, keeps || look == Look::Memory, None); }
+    fn paint(&mut self, c: &mut Canvas, now: Instant) {
         self.tick(now);
         c.theme = self.module_theme(&self.theme).map_or_else(|| theme(self.settings.colors), Theme::from);
+        let drawn = self.style() != Style::Ascii && self.look != Look::Plain;
+        c.own_dots = self.look == Look::Symbols;
+        // Those of a module win over ours.
+        c.label = drawn.then(|| self.working().find_map(|m| m.output.label).unwrap_or(LABEL));
+        c.corners = drawn.then(|| self.working().find_map(|m| m.output.corners).unwrap_or(CORNERS));
         let th = c.theme;
         c.clear();
         let (w, h) = (c.width, c.height);
@@ -715,9 +970,12 @@ impl App {
             c.text(0, 0, w, &format!("{} ({MIN_WIDTH}x{MIN_HEIGHT})", self.tr("Enlarge the window", "Agranda la ventana")), th.text);
             return;
         }
-        if self.cpu_detail_open(){self.draw_cpu_detail(c);return}
+        self.view_areas.clear();
+        if self.cpu_detail_open(){self.draw_cpu_detail(c,now);return}
+        if let Some(m) = self.view().cloned() { self.layout = Layout { back: Some(c.height - 1), ..Layout::default() }; self.draw_view(c, &m); return; }
         self.draw_title(c, now);
         let panel_h = panel_height(h);
+        let (top, gap) = (1 + gap(h), gap(h));
         let has_gpu = self.has_gpu();
         let own = if has_gpu { 3 } else { 2 };
         // Reserve the entire right-hand column, not just the process table.
@@ -748,73 +1006,81 @@ impl App {
         ceiling(&mut self.cpu_ceiling, &self.cpu, GRAPH_DELAY);
         if has_gpu { ceiling(&mut self.gpu_ceiling, &self.gpu, self.gpu_delay); }
         for (history, top) in self.graphs.values_mut() { ceiling(top, history, MODULE_DELAY); }
-        let gib = |(used, total): (u64, u64)| format!("{:.1} {} {:.1} GiB", used as f64 / 1073741824.0, self.tr("of", "de"), total as f64 / 1073741824.0);
+        let of = self.tr("of", "de");
+        let gib = |(used, total): (u64, u64)| format!("{:.1} {of} {:.1} GiB", used as f64 / 1073741824.0, total as f64 / 1073741824.0);
         // The last panel takes the columns left over.
         let place = |i: usize| { let x = 1 + i * (width + 1); (x, if i + 1 == panels { graph_w - 1 - x } else { width }) };
         if monitor_w > 0 {
             let (x, pw) = place(0);
-            Panel { x, y: 1, w: pw, h: panel_h, title: &self.with_icon("cpu", "CPU"), value: format!("{:.1}%", self.shown_cpu),
+            let value = self.held("cpu", format!("{:.1}%", self.shown_cpu), now);
+            Panel { x, y: top, w: pw, h: panel_h, title: &self.with_icon("cpu", "CPU"), large: self.large("cpu", &value, (width, panel_h)), value,
                 note: format!("0-{:.0}% | {:.0} s", self.cpu_ceiling, (pw - 4) as f64 * 2.0 * dot), level: self.shown_cpu, ceiling: self.cpu_ceiling, colors: &th.cpu }
                 .draw(c, &self.cpu, plot(GRAPH_DELAY));
             if has_gpu {
                 let (x, pw) = place(1);
                 let memory = if let Gpu::Ready(s) = &self.card { s.memory } else { None };
-                Panel { x, y: 1, w: pw, h: panel_h, title: &self.with_icon("gpu", "GPU"), value: if self.gpu.is_empty() { "...".into() } else { format!("{:.1}%", self.shown_gpu) },
+                let value = if self.gpu.is_empty() { "...".into() } else { self.held("gpu", format!("{:.1}%", self.shown_gpu), now) };
+                Panel { x, y: top, w: pw, h: panel_h, title: &self.with_icon("gpu", "GPU"), large: self.large("gpu", &value, (width, panel_h)), value,
                     note: memory.map_or(String::new(), gib), level: self.shown_gpu, ceiling: self.gpu_ceiling, colors: &th.gpu }
                     .draw(c, &self.gpu, plot(self.gpu_delay));
             }
             let (x, pw) = place(own - 1);
-            Panel { x, y: 1, w: pw, h: panel_h, title: &self.with_icon("ram", "RAM"), value: format!("{:.1}%", self.shown_ram),
+            let value = self.held("ram", format!("{:.1}%", self.shown_ram), now);
+            Panel { x, y: top, w: pw, h: panel_h, title: &self.with_icon("ram", "RAM"), large: if self.memory.is_some() { self.large("ram", &value, (width, panel_h)) } else { None }, value,
                 note: self.memory.map_or(self.tr("N/A", "N/D").into(), gib), level: self.shown_ram, ceiling: 100.0, colors: &th.ram }
                 .draw(c, &self.ram, plot(GRAPH_DELAY));
             for (i, (key, g)) in extra.iter().enumerate() {
                 let (x, pw) = place(own + i);
-                let Some((history, top)) = self.graphs.get(key) else { continue };
+                let Some((history, highest)) = self.graphs.get(key) else { continue };
                 // Between two readings, like the rest: the bar and the graph move without jumps.
                 let level = clock.checked_sub(Duration::from_secs_f64(MODULE_DELAY)).and_then(|t| value_at(history, t)).unwrap_or(g.level);
                 let color = g.color.unwrap_or(th.accent);
-                Panel { x, y: 1, w: pw, h: panel_h, title: &self.with_icon(&format!("module:{}", key.0), &g.title), value: g.value.clone(), note: g.note.clone(), level, ceiling: *top,
-                    colors: &[mix(th.panel, color, 0.6), color, mix(color, th.text, 0.45)] }.draw(c, history, plot(MODULE_DELAY));
+                let colors = [mix(th.panel, color, 0.6), color, mix(color, th.text, 0.45)];
+                Panel { x, y: top, w: pw, h: panel_h, title: &self.with_icon(&format!("module:{}", key.0), &g.title), large: self.large("modules", &g.value, (width, panel_h)), value: g.value.clone(), note: g.note.clone(), level, ceiling: *highest,
+                    colors: &colors }.draw(c, history, plot(MODULE_DELAY));
+                if let Some(n) = self.view_key(&key.0) {
+                    c.text_right(x + pw - 2, top + panel_h - 1, 5, &format!(" {n} "), th.accent);
+                    self.view_areas.push((x, top, pw, panel_h, key.0.clone()));
+                }
             }
             for (i, key) in ["cpu", "gpu", "ram"].into_iter().filter(|k| *k != "gpu" || has_gpu).enumerate() {
                 let (x, pw) = place(i);
                 let text = self.detail(key);
                 let need = text.chars().count() + 2;
                 // On the border: it never covers what the program shows.
-                if need > 2 && need + 4 <= pw { c.text_right(x + pw - 2, panel_h, need, &format!(" {text} "), th.text); }
+                if need > 2 && need + 4 <= pw { c.text_right(x + pw - 2, top + panel_h - 1, need, &format!(" {text} "), th.text); }
             }
-            let mut table_y = panel_h + 1;
+            let mut table_y = top + panel_h;
             // A graph without room is shown as one more value of its module.
             let mut modules: Vec<View> = self.working().cloned().collect();
             for ((id, _), g) in rest {
                 if let Some(m) = modules.iter_mut().find(|m| m.card.id == *id) { m.output.data.push(Some(Datum { label: g.title.clone(), value: g.value.clone(), level: None })); }
             }
             let measuring: Vec<_> = modules.iter().filter(|m| m.output.data.iter().any(Option::is_some)).collect();
-            // Boxes side by side, as many as fit. If the list would be left with few lines, one line per module.
-            let across = ((monitor_w - 1) / (BOX + 1)).clamp(1, measuring.len().max(1));
+            // Boxes under the graphs and with the same gaps: each takes one or more, or several share one.
+            // If the list would be left with few lines, one line per module.
+            let across = if width >= BOX { panels * ((width + 1) / (BOX + 1)) } else { (panels / (BOX + 1).div_ceil(width + 1)).max(1) };
             let tall = |row: &[&View]| 2 + row.iter().map(|m| m.output.data.iter().flatten().count()).max().unwrap_or(0);
             let boxes: usize = measuring.chunks(across).map(tall).sum();
-            if monitor_w > BOX + 1 && table_y + boxes + 11 <= h {
+            if monitor_w > BOX + 1 && table_y + boxes + 11 + gap <= h {
                 for row in measuring.chunks(across) {
-                    let width = (monitor_w - 1 - row.len()) / row.len();
-                    for (i, m) in row.iter().enumerate() {
-                        let x = 1 + i * (width + 1);
-                        let last = i + 1 == row.len();
-                        self.draw_box(c, m, (x, table_y), (if last { monitor_w - 1 - x } else { width }, tall(row)));
+                    for (m, (x, w)) in row.iter().zip(under(row.len(), panels, place)) {
+                        self.draw_box(c, m, (x, table_y), (w, tall(row)));
+                        if m.output.has_view() { self.view_areas.push((x, table_y, w, tall(row), m.card.id.clone())); }
                     }
                     table_y += tall(row);
                 }
             } else {
                 for m in measuring {
-                    if table_y + 3 >= h { break; }
+                    if table_y + 3 + gap >= h { break; }
                     self.draw_module(c, m, table_y, monitor_w);
                     table_y += 1;
                 }
             }
             self.draw_table(c, now, table_y, monitor_w);
-            let (x,pw)=place(0);self.layout.cpu_graph=Some((x,1,pw,panel_h));
+            let (x,pw)=place(0);self.layout.cpu_graph=Some((x,top,pw,panel_h));
         } else { self.layout = Layout::default(); }
-        if let Some(i) = self.editing { self.draw_settings(c, i, monitor_w, 1, settings_w, (width - 4) as f64 * 2.0 * dot); }
+        if let Some(i) = self.editing { self.draw_settings(c, i, monitor_w, top, settings_w, (width - 4) as f64 * 2.0 * dot); }
         let ascii = self.style() == Style::Ascii;
         let arrows = if ascii { self.tr("Arrows", "Flechas") } else { "↑↓" };
         let keys = if self.editing.is_some() {
@@ -833,80 +1099,334 @@ impl App {
         } else {
             vec![("S", self.tr("settings", "ajustes")), ("V", if self.settings.gpu { self.tr("simple view", "vista simple") } else { self.tr("full view", "vista completa") }),
                 ("F", if self.query.is_empty() { self.tr("search", "buscar") } else { &self.query }), ("Esc", if self.query.is_empty() { "" } else { self.tr("whole list", "lista completa") }), (arrows, self.tr("move", "mover")), ("C", "CPU"), ("G", if has_gpu { "GPU" } else { "" }), ("M", "RAM"), ("E", self.column.as_ref().map_or("", |c| &c.0)),
-            ("P", "PID"), ("N", self.tr("name", "nombre")), ("Q", self.tr("quit", "salir")), ("D", self.tr("detail", "detalle")),
-            ("I", if self.cpu_detail_enabled {self.tr("CPU view","vista CPU")}else{""}), ("+/-", self.tr("time", "tiempo")), (self.tr("Space", "Espacio"), self.tr("pause", "pausa")), ("A", "ASCII")]
+            ("P", "PID"), ("N", self.tr("name", "nombre")), ("Q", self.tr("quit", "salir")),
+            ("I", if self.cpu_detail_enabled {self.tr("CPU view","vista CPU")}else{""}), ("+/-", self.tr("time", "tiempo")), (self.tr("Space", "Espacio"), self.tr("pause", "pausa"))]
         };
+        let mut keys = keys;
+        let views = self.working().filter(|m| m.output.has_view()).count().min(9);
+        let numbers = if views > 1 { format!("1-{views}") } else { "1".into() };
+        if views > 0 && self.editing.is_none() && !self.typing { keys.insert(3, (&numbers, self.tr("details", "detalles"))); }
         let mut x = 1;
         for (key, what) in keys.into_iter().filter(|k| !k.1.is_empty()) {
-            let need = key.chars().count() + what.chars().count() + 3;
-            if x + need > w { break; }
+            let Some(need) = c.key(x, h - 1, key, what) else { break };
             if key == "S" { self.layout.settings_toggle = Some((x, x + need - 1, h - 1)); }
-            c.text(x, h - 1, w, key, th.accent);
-            c.text(x + key.chars().count() + 1, h - 1, w, what, th.muted);
             x += need;
         }
     }
 
-    fn draw_cpu_detail(&mut self,c:&mut Canvas){
-        let (w,h)=(c.width,c.height);let th=c.theme;
-        self.layout=Layout::default();
-        c.fill(0,0,w,1,th.panel);
-        c.text(1,0,16,self.tr("< General","< General"),th.accent);
-        c.text(18,0,w.saturating_sub(18),if self.is_paused(){self.tr("CPU | DETAIL | PAUSED","CPU | DETALLE | PAUSA")}else{self.tr("CPU | DETAIL","CPU | DETALLE")},th.text);
-        let Some(info)=self.cpu_detail.as_ref()else{
-            c.text(2,2,w-4,if self.is_paused(){self.tr("Paused: press Space to resume","En pausa: pulsa Espacio para continuar")}else{self.tr("Reading CPU details...","Leyendo datos de CPU...")},th.muted);
-            c.text(2,h-1,w-4,self.tr("Esc / I Back","Esc / I Volver"),th.accent);return
+    /// Module that shows the values of that place in large characters.
+    fn large_for(&self, place: &str) -> Option<&View> {
+        self.working().find(|m| m.output.large.iter().any(|l| l == place))
+    }
+    /// The value to show: the last one for a moment, if it is also going to be large. The title and the box always agree.
+    fn held(&mut self, place: &'static str, value: String, now: Instant) -> String {
+        if self.large_for(place).is_none() { return value; }
+        let shown = self.large.entry(place).or_insert_with(|| (now, value.clone()));
+        if now.saturating_duration_since(shown.0) >= LARGE_PERIOD { *shown = (now, value); }
+        shown.1.clone()
+    }
+    /// The value in the largest characters that fit in a panel, or None. All the panels give the same width, to match.
+    fn large(&self, place: &str, value: &str, (w, h): (usize, usize)) -> Option<Large> {
+        let output = &self.large_for(place)?.output;
+        let sets = if self.style() == Style::Ascii { &output.ascii } else { &output.glyphs };
+        let digits = value.chars().take_while(char::is_ascii_digit).count();
+        let pad = |n: usize| "0".repeat(n.saturating_sub(digits)) + value;
+        sets.iter().rev().find_map(|set| {
+            let width = |text: &str| text.chars().map(|ch| set.get(&ch).map(|g| g.width + 1)).sum::<Option<usize>>();
+            let glyphs: Vec<Glyph> = value.chars().map(|ch| set.get(&ch).cloned()).collect::<Option<_>>()?;
+            let rows = glyphs.iter().map(Glyph::height).max()?;
+            // The size is chosen with room for three digits and the box has it for two, so they rarely change with the load.
+            // At least two rows of the graph are left below.
+            let own = width(&pad(2))?;
+            (width(&pad(3))? + 4 <= w * 4 / 5 && rows + 6 <= h).then(|| Large { width: own, lead: (own - width(value).unwrap_or(own)) / 2, rows, glyphs })
+        })
+    }
+
+    /// The module whose detailed view is open. If it is turned off, the view closes.
+    fn view(&self) -> Option<&View> { let id = self.view.as_ref()?; self.working().find(|m| m.card.id == *id && m.output.has_view()) }
+    /// Views are opened with a number, in the order of the modules.
+    fn view_key(&self, id: &str) -> Option<usize> { self.working().filter(|m| m.output.has_view()).position(|m| m.card.id == id).map(|i| i + 1).filter(|n| *n <= 9) }
+    fn open_view(&mut self, key: char) {
+        let n = key as usize - '1' as usize;
+        let id = self.working().filter(|m| m.output.has_view()).nth(n).map(|m| m.card.id.clone());
+        self.view = id;
+    }
+    /// Detailed view of a module: what matters most in cards, its charts, and its facts in groups.
+    /// All the boxes share their lines, so there is nothing between them.
+    fn draw_view(&self, c: &mut Canvas, m: &View) {
+        let (w, h) = (c.width, c.height);
+        let th = c.theme;
+        let ascii = self.style() == Style::Ascii;
+        c.fill(0, 0, w, 1, th.panel);
+        let name = self.own(&m.card.name).to_uppercase();
+        let name = if self.is_paused() { format!("{name} | {}", self.tr("PAUSED", "PAUSA")) } else { name };
+        if c.label.is_some() { c.pair(0, 0, (PROGRAM, &name), 3, th.accent); } else { c.text(1, 0, w - 1, &format!("{PROGRAM} / {name}"), th.text); }
+        let back = c.key(1, h - 1, "Esc", self.tr("back", "volver")).unwrap_or(0);
+        c.key(1 + back, h - 1, self.tr("Space", "Espacio"), self.tr("pause", "pausa"));
+        let charts: Vec<&Chart> = m.output.charts.iter().flatten().collect();
+        let cards: Vec<&Highlight> = m.output.cards.iter().flatten().collect();
+        // Groups with something inside. Without titles, or without room for them, a single table.
+        let all: Vec<(&str, String)> = m.output.facts.iter().flatten().map(|(a, b)| (a.as_str(), b.clone())).collect();
+        let mut groups: Vec<(&str, Vec<(&str, String)>)> = m.output.groups.iter().enumerate().filter_map(|(i, title)| {
+            let own: Vec<_> = m.output.facts.iter().skip(i * GROUP).take(GROUP).flatten().map(|(a, b)| (a.as_str(), b.clone())).collect();
+            Some((title.as_deref()?, own)).filter(|g| !g.1.is_empty())
+        }).collect();
+        // Charts side by side while they are wide enough. Without charts, the columns are those of the cards.
+        let columns = charts.len().min((w / 36).max(1)).max(1);
+        let width = (w - 1 - columns) / columns;
+        let place = |i: usize| { let x = 1 + i * (width + 1); (x, if i + 1 == columns { w - 1 - x } else { width }) };
+        // How many of that width go in a row: the same for each chart.
+        let fit = |count: usize, need: usize| if width >= need { count.min(columns * ((width + 1) / (need + 1))) } else { count.min((columns / (need + 1).div_ceil(width + 1)).max(1)) };
+        let (top, bottom) = (1 + gap(h), h - 1 - gap(h));
+        const LOW: usize = 8; // a chart with its border, its scale and its labels
+        let mut free = (bottom - top).saturating_sub(if charts.is_empty() { 0 } else { LOW });
+
+        let widest = groups.iter().map(|g| fact_width(&g.1).saturating_sub(4).max(24)).max().unwrap_or(0) + 4;
+        // In equal parts of the whole width if they fit. If not, like the cards.
+        let part = |count: usize| (w - 1).checked_div(count).map_or(0, |n| n.saturating_sub(1));
+        let equal = |count: usize| (0..count).map(|i| { let x = 1 + i * (part(count) + 1); (x, if i + 1 == count { w - 1 - x } else { part(count) }) }).collect::<Vec<_>>();
+        let even = part(groups.len()) >= widest;
+        let across = if even { groups.len() } else { fit(groups.len(), widest).max(1) };
+        let tall = |row: &[(&str, Vec<(&str, String)>)]| 2 + row.iter().map(|g| g.1.len()).max().unwrap_or(0);
+        let grouped: usize = groups.chunks(across).map(|row| tall(row) - 1).sum::<usize>() + 1;
+        let single = if all.is_empty() { 0 } else { 2 + all.len().div_ceil(((w - 6) / fact_width(&all)).max(1)) };
+        if groups.is_empty() || grouped > free { groups.clear(); }
+        let facts_h = if groups.is_empty() { if charts.is_empty() && cards.is_empty() { bottom - top } else { single.min(free) } } else { grouped };
+        free -= facts_h.min(free);
+        const CARD: usize = 28;
+        let cards_even = part(cards.len()) >= CARD;
+        let cards_across = if cards_even { cards.len() } else { fit(cards.len(), CARD).max(1) };
+        let card_rows = cards.len().div_ceil(cards_across).min(free / 3);
+
+        // First where each one goes, then the lines that they share, and last what is inside.
+        enum Inside<'a> { Card(&'a Highlight), Chart(&'a Chart), Facts(&'a str, &'a [(&'a str, String)]) }
+        let mut boxes: Vec<((usize, usize, usize, usize), Inside)> = vec![];
+        // A box goes up to the line where the next one starts.
+        let last = w - 2;
+        let until = |(x, w): (usize, usize)| (x, (x + w + 1).min(last));
+        let mut y = top;
+        for row in cards.chunks(cards_across).take(card_rows) {
+            let places = if cards_even { equal(row.len()) } else { under(row.len(), columns, place) };
+            for (card, at) in row.iter().zip(places) { let (x0, x1) = until(at); boxes.push(((x0, x1, y, y + 3), Inside::Card(card))); }
+            y += 3;
+        }
+        let end = if facts_h > 2 { bottom - facts_h } else { bottom - 1 }; // line under the charts
+        let rows = charts.len().div_ceil(columns).min((end.saturating_sub(y) / LOW).max(1));
+        for (i, chart) in charts.iter().enumerate().take(columns * rows) {
+            let (x0, x1) = until(place(i % columns));
+            let line = |i: usize| if i == rows { end } else { y + i * (end.saturating_sub(y) / rows) };
+            let (from, to) = (line(i / columns), line(i / columns + 1));
+            if to >= from + 3 { boxes.push(((x0, x1, from, to), Inside::Chart(chart))); }
+        }
+        let mut y = end;
+        if groups.is_empty() && facts_h > 2 { boxes.push(((1, last, y, y + facts_h - 1), Inside::Facts("", &all))); }
+        for row in groups.chunks(across) {
+            let places = if even { equal(row.len()) } else { under(row.len(), columns, place) };
+            for ((title, facts), at) in row.iter().zip(places) { let (x0, x1) = until(at); boxes.push(((x0, x1, y, y + tall(row) - 1), Inside::Facts(title, facts))); }
+            y += tall(row) - 1;
+        }
+        let cells: Vec<_> = boxes.iter().map(|b| b.0).collect();
+        for &(x0, x1, y0, y1) in &cells { c.fill(x0, y0, x1 - x0 + 1, y1 - y0 + 1, th.panel); }
+        grid(c, &cells, ascii);
+        for ((x0, x1, y0, y1), inside) in boxes {
+            let (x, w) = (x0 + 2, x1 - x0 - 3);
+            let title = |c: &mut Canvas, text: &str| if !text.is_empty() { c.tag(x, y0, w, &text.to_uppercase(), th.accent); };
+            match inside {
+                Inside::Card(card) => {
+                    title(c, &card.title);
+                    c.text(x, y0 + 1, w, &card.first, th.text);
+                    match card.level {
+                        Some(level) => draw_bar(c, x, y0 + 2, w, level / 100.0, |_| th.cpu[0], th.panel, self.style()),
+                        None => c.text(x, y0 + 2, w, &card.second, th.muted),
+                    }
+                }
+                Inside::Chart(chart) => self.draw_chart(c, chart, (x0, x1, y0, y1)),
+                Inside::Facts(name, facts) => { draw_facts(c, (x0, x1, y0, y1), facts); title(c, name); }
+            }
+        }
+    }
+    fn draw_chart(&self, c: &mut Canvas, chart: &Chart, (x0, x1, y0, y1): (usize, usize, usize, usize)) {
+        let th = c.theme;
+        let style = self.style();
+        let color = |mark: Mark| match mark { Mark::Plain => th.accent, Mark::Plus => th.cpu[0], Mark::Minus => th.gpu[1] };
+        c.fill(x0 + 1, y0 + 1, x1 - x0 - 1, y1 - y0 - 1, th.panel);
+        // On the border: the title, the value and, if there is room, what each color is.
+        c.tag(x0 + 2, y0, x1 - x0 - 3, &chart.title.to_uppercase(), th.accent);
+        let from = x0 + 4 + chart.title.chars().count() + usize::from(c.label.is_some());
+        // Of the value, only the parts (apart by two spaces) that fit whole: half a number is a wrong number.
+        let room = (x1 - 1).saturating_sub(from);
+        let mut value = chart.value.as_str();
+        while value.chars().count() >= room { match value.rfind("  ") { Some(cut) => value = value[..cut].trim_end(), None => break } }
+        if c.label.is_some() { c.text(from - 1, y0, 1, " ", th.text); }
+        c.text(from, y0, room, &format!("{value} "), th.text);
+        let used: Vec<(Mark, &String)> = [Mark::Plain, Mark::Plus, Mark::Minus].into_iter().zip(&chart.legend).filter(|(mark, _)| chart.bars.iter().any(|b| b.1 == *mark)).collect();
+        let need: usize = used.iter().map(|(_, t)| t.chars().count() + 3).sum::<usize>() + 1;
+        if !used.is_empty() && from + value.chars().count() + need + 3 < x1 {
+            let mut at = x1 - 1 - need;
+            c.text(at, y0, 1, " ", th.muted);
+            for (mark, text) in used {
+                c.text(at + 1, y0, 1, if style == Style::Ascii { "#" } else { "■" }, color(mark));
+                c.text(at + 2, y0, 20, &format!(" {text} "), th.muted);
+                at += text.chars().count() + 3;
+            }
+        }
+        let axis = chart.axis.iter().map(|a| a.chars().count()).max().unwrap_or(0);
+        let (left, right, top, low) = (x0 + 2 + axis + usize::from(axis > 0), x1 - 1, y0 + 1, y1 - 1);
+        if right <= left + 4 || low <= top + 1 || chart.bars.is_empty() { return; }
+        let (width, rows) = (right - left, low - top);
+        // Lines of the scale, from the top to the bottom. If the chart is low, only those that fit apart.
+        let last = chart.axis.len().saturating_sub(1).max(1);
+        let step = (1..=last).find(|s| last % s == 0 && (rows - 1) * s / last >= 2).unwrap_or(last);
+        for (i, text) in chart.axis.iter().enumerate().step_by(step) {
+            let y = top + i * (rows - 1) / last;
+            c.text_right(left - 1, y, axis, text, th.muted);
+            for x in left..right { c.put(x, y, if style == Style::Ascii { '-' } else { '─' }, mix(th.panel, th.line, 0.6), th.panel); }
+        }
+        // In braille each cell has two columns. If there are more bars than columns, the last ones.
+        let (side, tall) = match style { Style::Fine => (2, 4), Style::Blocks => (1, 2), Style::Ascii => (1, 1) };
+        let columns = width * side;
+        let bars = &chart.bars[chart.bars.len().saturating_sub(columns)..];
+        let each = columns / bars.len();
+        // Few bars go apart and all alike. Many are a line that goes on.
+        let wide = if bars.len() < CHART_LINE && each > side { Some(each - 1) } else { None };
+        let mut heights = vec![(0usize, Mark::Plain); columns];
+        for (i, (level, mark)) in bars.iter().enumerate() {
+            let from = i * columns / bars.len();
+            let to = wide.map_or((i + 1) * columns / bars.len(), |w| from + w);
+            let filled = ((level / 100.0 * (rows * tall) as f64).round() as usize).max(usize::from(*level > 0.0));
+            heights[from..to].fill((filled, *mark));
+        }
+        for (x, pair) in heights.chunks(side).enumerate() {
+            for row in 0..rows {
+                let base = (rows - 1 - row) * tall;
+                let part = |i: usize| pair.get(i).map_or(0, |h| h.0.saturating_sub(base).min(tall));
+                let Some(mark) = pair.iter().find(|h| h.0 > base).map(|h| h.1) else { continue };
+                // A little darker towards the bottom, like the graphs.
+                let fg = mix(th.panel, color(mark), 0.6 + 0.4 * (rows - row) as f64 / rows as f64);
+                let ch = match style {
+                    Style::Fine => char::from_u32(0x2800 + (0..2).flat_map(|i| &DOTS[i][..part(i)]).fold(0, |bits, bit| bits | bit)).unwrap_or(' '),
+                    Style::Blocks => if part(0) == 2 { '█' } else { '▄' },
+                    Style::Ascii => '#',
+                };
+                c.put(left + x, top + row, ch, fg, th.panel);
+            }
+        }
+        // The trend goes over the bars, one point per column.
+        if chart.trend.len() > 1 {
+            let level = |x: f64| { // from 0 to 1 along the chart
+                let at = x * (chart.trend.len() - 1) as f64;
+                let (i, k) = (at as usize, at.fract());
+                let next = chart.trend.get(i + 1).copied().unwrap_or(chart.trend[i]);
+                chart.trend[i] + (next - chart.trend[i]) * k
+            };
+            let dot = |i: usize| ((100.0 - level(i as f64 / (columns - 1).max(1) as f64)) / 100.0 * (rows * 4 - 1) as f64).round() as usize;
+            let mut before = dot(0);
+            for x in 0..width {
+                // Each step is joined to the one before, so that a steep line has no gaps.
+                let mut bits = vec![0u32; rows];
+                let mut at = before;
+                for s in 0..side {
+                    at = dot(x * side + s);
+                    for d in if at > before { before + 1..=at } else if at < before { at..=before - 1 } else { at..=at } { bits[d / 4] |= DOTS[s][3 - d % 4]; }
+                    before = at;
+                }
+                match style {
+                    Style::Fine => for (row, bits) in bits.iter().enumerate().filter(|(_, b)| **b != 0) { c.put(left + x, top + row, char::from_u32(0x2800 + bits).unwrap_or(' '), th.text, th.panel); },
+                    Style::Blocks => c.put(left + x, top + at / 4, '─', th.text, th.panel),
+                    Style::Ascii => c.put(left + x, top + at / 4, '~', th.text, th.panel),
+                }
+            }
+        }
+        // The first label goes at the left and the last one at the right.
+        let last = chart.labels.len().saturating_sub(1).max(1);
+        let mut free = left;
+        for (i, label) in chart.labels.iter().enumerate() {
+            let long = label.chars().count();
+            let at = (left + i * width / last).saturating_sub(if i == 0 { 0 } else if i == last { long } else { long / 2 });
+            if at >= free && at + long <= right { c.text(at, low, long, label, th.muted); free = at + long + 1; }
+        }
+    }
+    /// Every logical processor in one grid that fills the window. The cells share their lines and take a tint with the load.
+    fn draw_cpu_detail(&mut self, c: &mut Canvas, now: Instant) {
+        let (w, h) = (c.width, c.height);
+        let th = c.theme;
+        self.layout = Layout::default();
+        c.fill(0, 0, w, 1, th.panel);
+        c.tag(0, 0, 16, "< General", th.accent);
+        c.text(18, 0, w.saturating_sub(18), if self.is_paused() { self.tr("CPU | PAUSED", "CPU | PAUSA") } else { "CPU" }, th.text);
+        let mut end = 1;
+        for (key, what) in [("Esc / I", self.tr("back", "volver")), ("+/-", self.tr("time", "tiempo")), (self.tr("Space", "Espacio"), self.tr("pause", "pausa"))] { end += c.key(end, h - 1, key, what).unwrap_or(0); }
+        let Some(info) = self.cpu_detail.as_ref() else {
+            c.text(2, 2, w - 4, if self.is_paused() { self.tr("Paused: press Space to resume", "En pausa: pulsa Espacio para continuar") } else { self.tr("Reading CPU details...", "Leyendo datos de CPU...") }, th.muted);
+            return;
         };
-        c.text(2,1,w-4,&info.name,th.text);
-        let fmt=|v:Option<usize>|v.map_or("--".into(),|v|v.to_string());
-        let num=|v:Option<u64>|v.map_or("--".into(),|v|v.to_string());
-        let freq=|v:Option<u32>|v.map_or("--".into(),|v|format!("{:.2} GHz",v as f64/1000.0));
-        let cache=|v:Option<u64>|v.map_or("--".into(),|v|if v>=1024{format!("{:.1} MiB",v as f64/1024.0)}else{format!("{v} KiB")});
-        let secs=info.uptime_secs;
-        let total=info.logical.max(info.usages.len()).min(256);
-        let cols=(w/20).clamp(2,5).min(total.max(1));
-        let stats=if h>=17{5}else{3};
-        let area=h.saturating_sub(3+stats+1);
-        let visible_rows=(area/5).max(1).min(total.max(1).div_ceil(cols));
-        let tile_h=(area/visible_rows).clamp(5,10);
-        let per_page=cols*visible_rows;
-        let pages=total.max(1).div_ceil(per_page);
-        self.cpu_page=self.cpu_page.min(pages-1);
-        let start=self.cpu_page*per_page;
-        let end=(start+per_page).min(total);
-        c.text(2,2,w-4,&format!("{}  |  {}/{}  |  {} 60 s",self.tr("Logical processors","Procesadores lógicos"),self.cpu_page+1,pages,self.tr("history","historial")),th.muted);
-        let tile_w=(w-2)/cols;
-        for i in start..end{
-            let j=i-start;let x=1+(j%cols)*tile_w;let y=3+(j/cols)*tile_h;
-            let tw=tile_w.saturating_sub(1);let hh=tile_h.saturating_sub(1);
-            let val=info.usages.get(i).copied().flatten();
-            let title=format!("CPU {:02}",i+1);
-            let empty=VecDeque::new();
-            let history=self.cpu_histories.get(i).unwrap_or(&empty);
-            let clock=history.back().map(|s|s.0).unwrap_or_else(Instant::now);
-            let epoch=history.front().map(|s|s.0).unwrap_or(clock);
-            let dot=60.0/(tw.saturating_sub(4).max(1) as f64*2.0);
-            let plot=Plot{style:self.style(),clock,epoch,dot,delay:0.0};
-            Panel{x,y,w:tw,h:hh,title:&title,value:val.map_or("--".into(),|v|format!("{v:.0}%")),note:"60 s".into(),level:val.unwrap_or(0.0),ceiling:100.0,colors:&th.cpu}
-                .draw(c,history,plot);
+        if self.graph_clock.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(60)) { self.graph_clock = Some(now); }
+        let clock = self.paused.unwrap_or(self.graph_clock.unwrap_or(now));
+        let epoch = *self.epoch.get_or_insert(now);
+        let dot = ZOOM[self.settings.graph_time - 1];
+        let style = self.style();
+
+        let total = info.logical.max(info.usages.len()).clamp(1, 256);
+        let number = |name: &'static str, v: Option<u64>| v.map(|v| (name, v.to_string()));
+        let cache = |name: &'static str, v: Option<u64>| v.map(|v| (name, if v >= 1024 { format!("{:.1} MiB", v as f64 / 1024.0) } else { format!("{v} KiB") }));
+        let up = info.uptime_secs;
+        let facts: Vec<(&str, String)> = [number(self.tr("Cores", "Núcleos"), info.physical.map(|n| n as u64)), number(self.tr("Logical", "Lógicos"), Some(info.logical as u64)),
+            info.base_mhz.map(|v| (self.tr("Base speed", "Velocidad base"), format!("{:.2} GHz", f64::from(v) / 1000.0))),
+            number(self.tr("Processes", "Procesos"), Some(self.rows.len() as u64)), number(self.tr("Threads", "Hilos"), info.threads), number(self.tr("Handles", "Identificadores"), info.handles),
+            Some((self.tr("Uptime", "Tiempo activo"), format!("{}:{:02}:{:02}:{:02}", up / 86400, up / 3600 % 24, up / 60 % 60, up % 60))),
+            cache("L1", info.l1_kb), cache("L2", info.l2_kb), cache("L3", info.l3_kb), number("Sockets", info.sockets.map(|n| n as u64))].into_iter().flatten().collect();
+        let (grid_y, grid_w) = (2 + gap(h), w - 2);
+        let plan = cpu_plan(total, facts.len(), grid_w, h - 1 - gap(h) - grid_y);
+        let (cols, rows) = (plan.cols, plan.rows);
+        let pages = total.div_ceil(cols * rows);
+        self.cpu_page = self.cpu_page.min(pages - 1);
+        let start = self.cpu_page * cols * rows;
+        let shown = (total - start).min(cols * rows);
+        let edge_x = |i: usize| 1 + i * (grid_w - 1) / cols;
+        let edge_y = |i: usize| grid_y + i * ((plan.height - 1) / rows);
+        // Lines of each cell: left, right, top and bottom. All alike; what is left over is for the table of facts.
+        let cells: Vec<_> = (0..shown).map(|i| (edge_x(i % cols), edge_x(i % cols + 1), edge_y(i / cols), edge_y(i / cols + 1))).collect();
+        let table = if plan.beside { Some((edge_x(total % cols), edge_x(cols), edge_y(rows - 1), edge_y(rows))) }
+            else { (plan.strip > 0).then(|| (1, grid_w, edge_y(rows), h - 2 - gap(h))) };
+
+        let mut frames = cells.clone();
+        frames.extend(table);
+        grid(c, &frames, style == Style::Ascii);
+
+        let none = VecDeque::new();
+        for (i, &(x0, x1, y0, y1)) in cells.iter().enumerate() {
+            let (cell_w, cell_h) = (x1 - x0 - 1, y1 - y0 - 1);
+            let value = info.usages.get(start + i).copied().flatten();
+            let load = value.unwrap_or(0.0);
+            let heat = ramp(&th.cpu, load / 100.0);
+            // A tint in few steps: enough to find the busy ones at a glance without repainting the cell all the time.
+            c.theme.panel = mix(th.panel, heat, (load / 10.0).round() / 10.0 * 0.22);
+            c.fill(x0 + 1, y0 + 1, cell_w, cell_h, c.theme.panel);
+            let plot = Plot { style, clock, epoch, dot, delay: GRAPH_DELAY };
+            let history = self.cpu_histories.get(start + i).unwrap_or(&none);
+            // The graph goes from line to line: a panel without its own border.
+            let area = Panel { x: x0.saturating_sub(1), y: y0, w: cell_w + 4, h: cell_h + 2, title: "", large: None, value: String::new(), note: String::new(), level: load, ceiling: 100.0, colors: &th.cpu };
+            if style == Style::Fine { area.draw_fine(c, history, plot, cell_h); } else { area.draw_blocks(c, history, plot, cell_h); }
+            c.theme = th;
+            c.text(x0 + 1, y0, cell_w, &format!(" {:02} ", start + i + 1), th.muted);
+            let text = value.map_or(" -- ".into(), |v| format!(" {v:.0}% "));
+            c.text_right(x1, y0, cell_w - 4, &text, mix(th.text, heat, 0.7));
         }
-        let y=h-stats-1;
-        let cpu=format!("{} {:.1}%  |  {} {}",self.tr("Usage","Uso"),self.shown_cpu,self.tr("Avg. speed","Velocidad media"),freq(info.current_mhz));
-        c.text(2,y,w-4,&cpu,th.accent);
-        c.text(2,y+1,w-4,&format!("{} {} | {} {} | {} {}",self.tr("Cores","Núcleos"),fmt(info.physical),self.tr("Logical","Lógicos"),info.logical,self.tr("Base","Base"),freq(info.base_mhz)),th.text);
-        c.text(2,y+2,w-4,&format!("{} {} | {} {} | {} {}",self.tr("Processes","Procesos"),self.rows.len(),self.tr("Threads","Hilos"),num(info.threads),self.tr("Handles","Identificadores"),num(info.handles)),th.text);
-        if stats>=5{
-            c.text(2,y+3,w-4,&format!("L1 {} | L2 {} | L3 {}",cache(info.l1_kb),cache(info.l2_kb),cache(info.l3_kb)),th.muted);
-            c.text(2,y+4,w-4,&format!("{} {} | {} {}:{:02}:{:02}:{:02}",self.tr("Sockets","Sockets"),fmt(info.sockets),self.tr("Uptime","Tiempo activo"),secs/86400,(secs/3600)%24,(secs/60)%60,secs%60),th.muted);
-        }
-        c.text(2,h-1,w-4,self.tr("Esc / I Back  |  PgUp/PgDn pages","Esc / I Volver  |  RePág/AvPág páginas"),th.accent);
+
+        let speed = self.speed().or_else(|| info.current_mhz.map(|v| format!("{:.2} GHz", f64::from(v) / 1000.0))).map_or(String::new(), |s| format!("  {s}"));
+        let usage = format!("{:.1}%{speed}  {:.0} s", self.shown_cpu, (cells[0].1 - cells[0].0 - 1) as f64 * 2.0 * dot);
+        c.text(1, 1 + gap(h), w.saturating_sub(usage.len() + 4), &info.name, th.text);
+        c.text_right(w - 1, 1 + gap(h), w - 2, &usage, th.accent);
+        if let Some(area) = table { draw_facts(c, area, &facts); }
+        if pages > 1 { c.key(end, h - 1, self.tr("PgUp/PgDn", "RePág/AvPág"), &format!("{} {}/{pages}", self.tr("page", "página"), self.cpu_page + 1)); }
     }
     fn draw_title(&self, c: &mut Canvas, now: Instant) {
         let th = c.theme;
         let w = c.width;
         let ascii = self.style() == Style::Ascii;
-        c.text(1, 0, w, "RUST TERMINAL TASK MONITOR", th.text);
-        if w >= 90 { c.text(28, 0, w, self.tr("read-only", "solo lectura"), th.muted); }
+        let note = self.tr("read-only", "solo lectura");
+        if c.label.is_some() { if w >= 90 { c.pair(0, 0, (PROGRAM, note), 2, th.accent); } else { c.block(0, 0, w, PROGRAM, th.accent, true); } }
+        else { c.text(1, 0, w, PROGRAM, th.text); if w >= 90 { c.text(28, 0, w, note, th.muted); } }
         let (label, color) = if self.stopped { (self.tr("SAMPLING STOPPED", "CAPTURA DETENIDA").to_string(), th.cpu[2]) }
         else if self.paused.is_some() { (self.tr("PAUSED", "EN PAUSA").to_string(), th.cpu[1]) }
         else {
@@ -925,7 +1445,7 @@ impl App {
         let th = c.theme;
         c.fill(1, y, w - 2, 1, th.panel);
         let name = self.with_icon(&format!("module:{}", m.card.id), &self.own(&m.card.name).to_uppercase());
-        c.text(2, y, w - 4, &name, th.accent);
+        c.tag(1, y, w - 3, &name, th.accent);
         let mut x = 4 + name.chars().count();
         for (i, Datum { label, value, level }) in m.output.data.iter().enumerate().filter_map(|(i, d)| Some((i, d.as_ref()?))) {
             // A fixed place for the value, so the rest does not move when it changes length.
@@ -947,7 +1467,16 @@ impl App {
     fn draw_box(&self, c: &mut Canvas, m: &View, (x, y): (usize, usize), (w, h): (usize, usize)) {
         let th = c.theme;
         frame(c, (x, y), (w, h), self.style() == Style::Ascii);
-        c.text(x + 2, y, w - 4, &format!(" {} ", self.with_icon(&format!("module:{}", m.card.id), &self.own(&m.card.name).to_uppercase())), th.accent);
+        c.tag(x + 2, y, w - 4, &self.with_icon(&format!("module:{}", m.card.id), &self.own(&m.card.name).to_uppercase()), th.accent);
+        // How to open its detailed view: with the word if there is room.
+        if let Some(n) = self.view_key(&m.card.id) {
+            let word = format!(" {n} {} ", self.tr("details", "detalles"));
+            let used = self.own(&m.card.name).chars().count() + 9;
+            let text = if used + word.chars().count() < w { word } else { format!(" {n} ") };
+            let at = (x + w - 2).saturating_sub(text.chars().count());
+            c.text(at, y, 16, &text, th.muted);
+            c.text(at + 1, y, 1, &n.to_string(), th.accent);
+        }
         let data = || m.output.data.iter().enumerate().filter_map(|(i, d)| Some((i, d.as_ref()?)));
         let names = data().map(|(_, d)| d.label.chars().count()).max().unwrap_or(0);
         let values = data().map(|(_, d)| d.value.chars().count()).max().unwrap_or(0).max(10);
@@ -963,7 +1492,7 @@ impl App {
     fn draw_level(&self, c: &mut Canvas, key: (String, usize), level: f64, x: usize, y: usize, w: usize) {
         let th = c.theme;
         if self.style() == Style::Fine { self.draw_spark(c, key, x, y, w); }
-        else { draw_bar(c, x, y, w, level / 100.0, |t| ramp(&th.gpu, t), th.panel, self.style() == Style::Ascii); }
+        else { draw_bar(c, x, y, w, level / 100.0, |t| ramp(&th.gpu, t), th.panel, self.style()); }
     }
     fn draw_spark(&self, c: &mut Canvas, key: (String, usize), x: usize, y: usize, w: usize) {
         let th = c.theme;
@@ -983,8 +1512,9 @@ impl App {
 
     fn draw_table(&mut self, c: &mut Canvas, now: Instant, y: usize, w: usize) {
         let th = c.theme;
-        let ascii = self.style() == Style::Ascii;
-        let list_h = c.height - y - 2;
+        let style = self.style();
+        let ascii = style == Style::Ascii;
+        let list_h = c.height - y - 2 - gap(c.height);
         // Bars take what is left after the name and numbers.
         let has_gpu = self.has_gpu();
         // The column of a module goes last, if there is room, with a bar when it has numbers.
@@ -1002,7 +1532,7 @@ impl App {
         let cpu_x = gpu_x - (bar + 9);
         let pid_x = cpu_x - 8;
         let icons = self.icon("process").is_some() || self.rows.iter().any(|r| r.icon.is_some());
-        self.layout = Layout { list_y: y + 1, list_h, pid_x, cpu_x, gpu_x, ram_x, extra_x: if extra.is_some() { extra_x } else { w }, list_w: w, set: Rows::default(), settings_toggle: None, cpu_graph:None };
+        self.layout = Layout { list_y: y + 1, list_h, pid_x, cpu_x, gpu_x, ram_x, extra_x: if extra.is_some() { extra_x } else { w }, list_w: w, set: Rows::default(), settings_toggle: None, cpu_graph:None, back: None };
         c.fill(1, y, w - 2, 1, th.panel);
         let arrow = match (ascii, self.descending) { (true, true) => "v", (true, false) => "^", (false, true) => "▼", (false, false) => "▲" };
         let title = |sort: Sort, name: &str| if self.sort == sort { (format!("{name} {arrow}"), th.accent) } else { (name.to_string(), th.muted) };
@@ -1031,17 +1561,18 @@ impl App {
             c.fill(1, y, w - 2, 1, bg);
             let age = r.born.map_or(FRESH_SECS, |t| now.saturating_duration_since(t).as_secs_f64());
             let name_x = if icons { 4 } else { 2 };
-            if let Some(icon) = r.icon { c.put(2, y, icon, th.accent, bg); }
+            // The space after it has the same color: a font can draw the icon over both, and some consoles paint by colors.
+            if let Some(icon) = r.icon { c.put(2, y, icon, th.accent, bg); c.put(3, y, ' ', th.accent, bg); }
             c.text(name_x, y, pid_x - 1 - name_x, &r.name, mix(th.fresh, th.text, age / FRESH_SECS));
             if let Some(cell) = extra.and_then(|c| c.1.get(&r.pid)) {
-                if let Some(n) = cell.number { draw_bar(c, extra_x, y, bar, n / max_extra, |_| th.accent, bg, ascii); }
+                if let Some(n) = cell.number { draw_bar(c, extra_x, y, bar, n / max_extra, |_| th.accent, bg, style); }
                 c.text_right(right, y, 9, &cell.text, if cell.number == Some(0.0) { th.muted } else { th.text });
             }
             c.text_right(cpu_x - 1, y, 7, &r.pid.to_string(), th.muted);
             let heat = ramp(&th.cpu, r.shown_cpu / 50.0);
             match r.cpu {
                 Some(_) => {
-                    draw_bar(c, cpu_x, y, bar, r.shown_cpu / max_cpu, |_| heat, bg, ascii);
+                    draw_bar(c, cpu_x, y, bar, r.shown_cpu / max_cpu, |_| heat, bg, style);
                     let color = if r.shown_cpu < 0.05 { th.muted } else { mix(th.text, heat, 0.6) };
                     c.text_right(gpu_x - 1, y, 7, &format!("{:.1}%", r.shown_cpu), color);
                 }
@@ -1049,13 +1580,13 @@ impl App {
             }
             if has_gpu {
                 let heat = ramp(&th.gpu, r.shown_gpu / 50.0);
-                draw_bar(c, gpu_x, y, bar, r.shown_gpu / max_gpu, |_| heat, bg, ascii);
+                draw_bar(c, gpu_x, y, bar, r.shown_gpu / max_gpu, |_| heat, bg, style);
                 let color = if r.shown_gpu < 0.05 { th.muted } else { mix(th.text, heat, 0.6) };
                 c.text_right(ram_x - 1, y, 7, &if self.gpu.is_empty() { "...".into() } else { format!("{:.1}%", r.shown_gpu) }, color);
             }
             match r.ram {
                 Some(_) => {
-                    draw_bar(c, ram_x, y, bar, r.shown_ram / max_ram, |t| ramp(&th.ram, t * 0.8), bg, ascii);
+                    draw_bar(c, ram_x, y, bar, r.shown_ram / max_ram, |t| ramp(&th.ram, t * 0.8), bg, style);
                     c.text_right(ram_right, y, 9, &format!("{:.1}", r.shown_ram / 1048576.0), th.text);
                 }
                 None => c.text_right(ram_right, y, 9, missing, th.muted),
@@ -1083,10 +1614,10 @@ impl App {
     fn draw_settings(&mut self, c: &mut Canvas, chosen: usize, x: usize, y: usize, w: usize, seconds: f64) {
         const FIELD: usize = 24; // "< " + 18 + " >"
         let th = c.theme;
-        let lines = c.height - y - 2;
+        let lines = c.height - y - 2 - gap(c.height);
         let gap=0;
         c.fill(x, y, w, lines + 1, th.panel);
-        c.text(x + 2, y, w - 3, self.tr("SETTINGS", "AJUSTES"), th.accent);
+        c.tag(x + 1, y, w - 2, self.tr("SETTINGS", "AJUSTES"), th.accent);
         // The last line is for the note about the file, if there is room.
         let rows=self.drawer_rows();
         let total=rows.len();
@@ -1100,7 +1631,7 @@ impl App {
         for line in first..first+count {
             let y = y + 1 + gap + (line - first) * step;
             if rows[line]==DrawerRow::Spacer {continue;}
-            if rows[line]==DrawerRow::Header { c.text(x + 2, y, w - 3, self.tr("MODULES", "MÓDULOS"), th.accent); continue; }
+            if rows[line]==DrawerRow::Header { c.tag(x + 1, y, w - 2, self.tr("MODULES", "MÓDULOS"), th.accent); continue; }
             let on = line == chosen;
             if on { c.fill(x, y, w, 1, th.selected); }
             match rows[line] {
@@ -1133,12 +1664,14 @@ impl App {
                 Item::GraphTime => (self.tr("Time shown", "Tiempo visible"), format!("{seconds:.0} s")),
                 Item::Smooth => (self.tr("Motion", "Fluidez"), if s.smooth { self.tr("Always 30 fps", "Siempre 30 fps") } else { self.tr("15 fps, 30 in use", "15 fps, 30 al usar") }.into()),
                 Item::Interval => (self.tr("Read processes", "Leer procesos"), format!("{} {} s", self.tr("every", "cada"), s.interval as f64 / 1000.0)),
+                Item::Units => (self.tr("Units", "Unidades"), if s.units == Units::Bits { "Mbit/s" } else { "MiB/s" }.into()),
                 Item::Gpu => (self.tr("Monitor GPU", "Monitorizar GPU"), if !s.gpu { self.tr("Off", "Desactivada") } else if self.card == Gpu::Missing { self.tr("Not available", "No disponible") } else { self.tr("On", "Activada") }.into()),
+                Item::Font => (self.tr("Own font", "Fuente propia"), if s.font { self.tr("On", "Activada") } else { self.tr("Off", "Desactivada") }.into()),
             }; (label.into(), value) } else {
                 if let DrawerRow::Option(m, o) = rows[line] {
                     let m = &self.modules()[m];
                     let option = &m.output.options[o];
-                    (format!("  {}", option.label), option.values[m.chosen.get(o).copied().unwrap_or(0).min(option.values.len() - 1)].1.clone())
+                    (option.label.clone(), option.values[m.chosen.get(o).copied().unwrap_or(0).min(option.values.len() - 1)].1.clone())
                 } else {
                 let DrawerRow::Module(m) = rows[line] else { continue };
                 let m = &self.modules()[m];
@@ -1173,7 +1706,9 @@ impl App {
             if let DrawerRow::Module(m) | DrawerRow::Update(m) | DrawerRow::Option(m, _) | DrawerRow::Action(m, _) = rows[chosen.min(total - 1)] {
                 let m = &self.modules()[m];
                 let about = self.own(&m.card.about);
-                let version = if m.card.version.is_empty() { String::new() } else { format!("{} ", m.card.version) };
+                // Of a setting, whose it is.
+                let about = if matches!(rows[chosen.min(total - 1)], DrawerRow::Option(..)) { format!("{}: {about}", self.own(&m.card.name)) } else { about };
+                let version = if matches!(rows[chosen.min(total - 1)], DrawerRow::Option(..)) || m.card.version.is_empty() { String::new() } else { format!("{} ", m.card.version) };
                 c.text(x + 2, y + lines + gap, w - 3, &format!("{version}{about}"), th.muted);
                 return;
             }
@@ -1187,6 +1722,83 @@ impl App {
     }
 }
 
+/// The lines of cells that share them: left, right, top and bottom of each one.
+fn grid(c: &mut Canvas, cells: &[(usize, usize, usize, usize)], ascii: bool) {
+    let (w, h) = (c.width, c.height);
+    let th = c.theme;
+    // First as directions: up 1, down 2, left 4, right 8. Together they say the character.
+    let mut lines = vec![0u8; w * h];
+    for &(x0, x1, y0, y1) in cells {
+        for y in [y0, y1] { for x in x0..x1 { lines[y * w + x] |= 8; lines[y * w + x + 1] |= 4; } }
+        for x in [x0, x1] { for y in y0..y1 { lines[y * w + x] |= 2; lines[(y + 1) * w + x] |= 1; } }
+    }
+    let mut characters: Vec<char> = if ascii { "   | +++ +++-+++" } else { "   │ ┘┐┤ └┌├─┴┬┼" }.chars().collect();
+    if let Some([tl, tr, bl, br]) = c.corners { (characters[10], characters[6], characters[9], characters[5]) = (tl, tr, bl, br); }
+    for (at, &bits) in lines.iter().enumerate() { if bits != 0 { c.put(at % w, at / w, characters[usize::from(bits)], th.line, th.panel); } }
+}
+/// Room for the longest name with its value.
+fn fact_width(facts: &[(&str, String)]) -> usize { facts.iter().map(|(a, b)| a.chars().count() + b.chars().count() + 4).max().unwrap_or(0).max(FACT) }
+/// Table of names and values inside a cell, with as many columns as needed, or as fit. The most useful facts go first.
+fn draw_facts(c: &mut Canvas, (x0, x1, y0, y1): (usize, usize, usize, usize), facts: &[(&str, String)]) {
+    let th = c.theme;
+    let (inner, lines) = (x1 - x0 - 1, y1 - y0 - 1);
+    c.fill(x0 + 1, y0 + 1, inner, lines, th.bg);
+    let across = facts.len().div_ceil(lines).clamp(1, (inner / fact_width(facts)).max(1));
+    let used = facts.len().div_ceil(across).min(lines);
+    for line in 0..used { if line % 2 == 1 { c.fill(x0 + 1, y0 + 1 + line, inner, 1, th.panel); } }
+    for (i, (name, value)) in facts.iter().enumerate().take(across * used) {
+        let (from, to) = (x0 + 1 + i / used * inner / across, x0 + 1 + (i / used + 1) * inner / across);
+        let y = y0 + 1 + i % used;
+        c.text(from + 1, y, to - from - 2, name, th.muted);
+        c.text_right(to - 1, y, to - from - 2, value, th.text);
+    }
+}
+/// Where to put that many boxes under the graphs, so that every gap above goes on below: place and width.
+fn under(boxes: usize, panels: usize, place: impl Fn(usize) -> (usize, usize)) -> Vec<(usize, usize)> {
+    if boxes <= panels {
+        return (0..boxes).map(|i| {
+            let (first, last) = (place(i * panels / boxes), place((i + 1) * panels / boxes - 1));
+            (first.0, last.0 + last.1 - first.0)
+        }).collect();
+    }
+    (0..panels).flat_map(|p| {
+        let (x, w) = place(p);
+        let count = boxes / panels + usize::from(p < boxes % panels);
+        let each = (w + 1) / count;
+        (0..count).map(move |i| (x + i * each, if i + 1 == count { w - i * each } else { each - 1 })).collect::<Vec<_>>()
+    }).collect()
+}
+/// From this number of levels, a chart is a line and not separate bars.
+const CHART_LINE: usize = 32;
+/// Narrowest column of the table of facts.
+const FACT: usize = 27;
+/// How the CPU view shares its space: a grid of equal cells, and the table in the ones left over or in a strip below.
+struct CpuPlan { cols: usize, rows: usize, height: usize, strip: usize, beside: bool }
+fn cpu_plan(total: usize, facts: usize, w: usize, h: usize) -> CpuPlan {
+    const MIN: (usize, usize) = (13, 4);
+    let most = ((w - 1) / MIN.0).max(1);
+    let strip = facts.div_ceil((w / FACT).max(1)) + 1;
+    // In a low window there is only room for the processors.
+    let strip = if h >= strip + 1 + MIN.1 * 2 { strip } else { 0 };
+    let plan = |cols: usize| {
+        let rows = total.div_ceil(cols);
+        let left = cols * rows - total;
+        let (cell_w, cell_h) = ((w - 1) / cols, (h - 1) / rows);
+        let beside = left > 0 && cell_h > 1 && facts.div_ceil(cell_h - 1) * FACT < left * cell_w;
+        let (height, strip) = if beside { (h, 0) } else { (h - strip, strip) };
+        // A character is about twice as tall as wide.
+        let shape = (w as f64 / cols as f64) / (height as f64 / rows as f64 * 2.0);
+        // Blank cells are the worst. The table needs one or two, not a whole row.
+        let waste = if beside { (left - 1) as f64 * 0.2 } else { 0.1 + left as f64 };
+        (CpuPlan { cols, rows, height, strip, beside }, waste + (shape / 1.7).ln().abs())
+    };
+    (1..=most.min(total)).map(plan).filter(|(p, _)| (p.height - 1) / p.rows >= MIN.1).min_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or(CpuPlan { cols: most, rows: ((h - strip - 1) / MIN.1).max(1), height: h - strip, strip, beside: false }, |(p, _)| p)
+}
+/// Blank line under the title and over the keys. Low windows need those lines for the list.
+fn gap(h: usize) -> usize { usize::from(h >= 20) }
+/// First line under the graphs.
+fn under_panels(h: usize) -> usize { 1 + gap(h) + panel_height(h) }
 fn panel_height(h: usize) -> usize { if h >= 18 { (h * 2 / 5).clamp(6, 20) } else { 3 } }
 fn push(q: &mut VecDeque<(Instant, f64)>, now: Instant, v: f64) {
     if q.len() == HISTORY { q.pop_front(); }
@@ -1224,23 +1836,27 @@ impl Plot {
     }
 }
 
-/// Bar that advances by fractions of a cell: the last one blends with the background.
 /// Empty box with its border.
 fn frame(c: &mut Canvas, (x, y): (usize, usize), (w, h): (usize, usize), ascii: bool) {
     let th = c.theme;
-    let [tl, tr, bl, br, across, down] = if ascii { ['+', '+', '+', '+', '-', '|'] } else { ['┌', '┐', '└', '┘', '─', '│'] };
+    let ([tl, tr, bl, br], [across, down]) = if ascii { (['+'; 4], ['-', '|']) } else { (c.corners.unwrap_or(['┌', '┐', '└', '┘']), ['─', '│']) };
     c.fill(x, y, w, h, th.panel);
     for i in 1..w - 1 { c.put(x + i, y, across, th.line, th.panel); c.put(x + i, y + h - 1, across, th.line, th.panel); }
     for j in 1..h - 1 { c.put(x, y + j, down, th.line, th.panel); c.put(x + w - 1, y + j, down, th.line, th.panel); }
     for (cx, cy, ch) in [(x, y, tl), (x + w - 1, y, tr), (x, y + h - 1, bl), (x + w - 1, y + h - 1, br)] { c.put(cx, cy, ch, th.line, th.panel); }
 }
-fn draw_bar(c: &mut Canvas, x: usize, y: usize, w: usize, level: f64, color: impl Fn(f64) -> Rgb, bg: Rgb, ascii: bool) {
+/// Bar that advances by fractions of a cell: the last one blends with the background. In braille, by columns of dots.
+fn draw_bar(c: &mut Canvas, x: usize, y: usize, w: usize, level: f64, color: impl Fn(f64) -> Rgb, bg: Rgb, style: Style) {
     let th = c.theme;
     let filled = level.clamp(0.0, 1.0) * w as f64;
     for i in 0..w {
         let part = (filled - i as f64).clamp(0.0, 1.0);
         let on = color(i as f64 / w.max(1) as f64);
-        if ascii {
+        if style == Style::Fine {
+            // Two columns of dots per cell, like the graphs.
+            let ch = [' ', '⡇', '⣿'][(part * 2.0).round() as usize];
+            c.put(x + i, y, ch, on, mix(bg, th.line, 0.35));
+        } else if style == Style::Ascii {
             let ch = if part >= 0.75 { '#' } else if part >= 0.25 { '=' } else { '.' };
             c.put(x + i, y, ch, if part >= 0.25 { on } else { th.line }, bg);
         } else {
@@ -1249,24 +1865,95 @@ fn draw_bar(c: &mut Canvas, x: usize, y: usize, w: usize, level: f64, color: imp
     }
 }
 
-struct Panel<'a> { x: usize, y: usize, w: usize, h: usize, title: &'a str, value: String, note: String, level: f64, ceiling: f64, colors: &'a [Rgb; 3] }
+/// A value ready to draw: its characters, the columns they take, the blank ones before and the lines.
+struct Large { glyphs: Vec<Glyph>, width: usize, lead: usize, rows: usize }
+struct Panel<'a> { x: usize, y: usize, w: usize, h: usize, title: &'a str, large: Option<Large>, value: String, note: String, level: f64, ceiling: f64, colors: &'a [Rgb; 3] }
 impl Panel<'_> {
     fn draw(&self, c: &mut Canvas, history: &VecDeque<(Instant, f64)>, plot: Plot) {
         let th = c.theme;
         let (x, y, w, h) = (self.x, self.y, self.w, self.h);
         let ascii = plot.style == Style::Ascii;
         frame(c, (x, y), (w, h), ascii);
-        let title=format!(" {} ",self.title);
-        c.text(x+2,y,w.saturating_sub(4),&title,th.muted);
-        let value_x=2+title.chars().count();
+        // As a label, it takes the color of its graph.
+        let label = c.label.is_some();
+        c.tag(x + 2, y, w.saturating_sub(4), self.title, if label { mix(self.colors[0], th.text, 0.15) } else { th.muted });
+        let value_x = 4 + self.title.chars().count() + usize::from(label);
         let color = ramp(self.colors, self.level / 100.0);
-        c.text(x+value_x,y,w.saturating_sub(value_x+1),&format!("{} ",self.value),mix(th.text,color,0.7));
+        if label { c.text(x + value_x - 1, y, 1, " ", th.text); }
+        // It is not repeated when it is also large.
+        let value = if self.large.is_some() { "" } else { &self.value };
+        if !value.is_empty() { c.text(x+value_x,y,w.saturating_sub(value_x+1),&format!("{value} "),mix(th.text,color,0.7)); }
         // The note is left out when it does not fit whole.
-        let (used, need) = (value_x+self.value.chars().count()+1,self.note.chars().count()+2);
+        let (used, need) = (value_x+value.chars().count()+1,self.note.chars().count()+2);
         if need > 2 && used + need + 2 <= w { c.text_right(x + w - 2, y, need, &format!(" {} ", self.note), th.muted); }
-        draw_bar(c, x + 2, y + h - 2, w - 4, self.level / 100.0, |t| ramp(self.colors, t), th.panel, ascii);
+        draw_bar(c, x + 2, y + h - 2, w - 4, self.level / 100.0, |t| ramp(self.colors, t), th.panel, plot.style);
         let rows = h - 3;
-        if plot.style == Style::Fine { self.draw_fine(c, history, plot, rows); return; }
+        if plot.style == Style::Fine { self.draw_fine(c, history, plot, rows); } else { self.draw_blocks(c, history, plot, rows); }
+        if let Some(large) = &self.large { self.draw_large(c, large, color, plot.style); }
+    }
+    /// A division of the panel in its top left corner, over the oldest part of the graph. It shares the border.
+    fn draw_large(&self, c: &mut Canvas, large: &Large, color: Rgb, style: Style) {
+        let th = c.theme;
+        let (left, top, right, bottom) = (self.x + 2, self.y + 1, self.x + 2 + large.width, self.y + 1 + large.rows);
+        c.fill(left, top, large.width, large.rows, th.panel);
+        let [across, down, start, end, join] = if style == Style::Ascii { ['-', '|', '+', '+', '+'] } else { ['─', '│', '├', '┘', '┬'] };
+        let end = c.corners.map_or(end, |all| all[3]);
+        for x in self.x + 1..right { c.put(x, bottom, across, th.line, th.panel); }
+        for y in top..bottom { c.put(right, y, down, th.line, th.panel); }
+        c.put(self.x, bottom, start, th.line, th.panel);
+        c.put(right, bottom, end, th.line, th.panel);
+        // The note of the panel may be on that place of the border.
+        if c.cells[self.y * c.width + right].ch == across { c.put(right, self.y, join, th.line, th.panel); }
+        let tall = large.rows * 2;
+        // Lighter at the top, always readable on the background.
+        let shade = |dot: usize| mix(th.text, color, 0.5 + 0.35 * dot as f64 / tall as f64);
+        let mut at = left + large.lead;
+        for Glyph { width, rows, text } in &large.glyphs {
+            for (row, line) in text.iter().enumerate() {
+                for (column, ch) in line.iter().enumerate() { c.put(at + column, top + large.rows - text.len() + row, *ch, shade(row * 2), th.panel); }
+            }
+            if !text.is_empty() { at += width + 1; continue; }
+            // Aligned at the bottom, so a point stays on the line.
+            let lit = |dot: usize, column: usize| (dot + rows.len() + 1).checked_sub(tall).and_then(|r| rows.get(r)).is_some_and(|r| r >> (width - 1 - column) & 1 == 1);
+            // Four braille dots for each one, without the outer corners and with the steps of the diagonals filled.
+            let near = |dot: usize, column: usize, down: isize, right: isize| match (dot.checked_add_signed(down), column.checked_add_signed(right)) {
+                (Some(d), Some(x)) if d < tall && x < *width => lit(d, x),
+                _ => false,
+            };
+            let braille = |dot: usize, column: usize| {
+                let (down, right) = (if dot % 2 == 0 { -1 } else { 1 }, if column % 2 == 0 { -1 } else { 1 });
+                let (dot, column) = (dot / 2, column / 2);
+                let (outside, inside) = (near(dot, column, down, 0) as u8 + near(dot, column, 0, right) as u8, near(dot, column, -down, 0) && near(dot, column, 0, -right));
+                if near(dot, column, 0, 0) { !(outside == 0 && inside) } else { outside == 2 && !near(dot, column, down, right) }
+            };
+            for row in 0..large.rows {
+                for column in 0..*width {
+                    if style != Style::Fine {
+                        let (up, down) = (row * 2, row * 2 + 1);
+                        match (lit(up, column), lit(down, column)) {
+                            (false, false) => {}
+                            (true, true) => c.put(at + column, top + row, '▀', shade(up), shade(down)),
+                            (true, false) => c.put(at + column, top + row, '▀', shade(up), th.panel),
+                            (false, true) => c.put(at + column, top + row, '▄', shade(down), th.panel),
+                        }
+                        continue;
+                    }
+                    let mut bits = 0;
+                    for (side, dots) in DOTS.iter().enumerate() {
+                        for (k, bit) in dots.iter().rev().enumerate() { if braille(row * 4 + k, column * 2 + side) { bits |= bit; } }
+                    }
+                    // The window has no room in memory for the corners: two sizes of dots together look worse than square ones.
+                    if c.memory { bits = if lit(row * 2, column) { UPPER } else { 0 } | if lit(row * 2 + 1, column) { 0xff & !UPPER } else { 0 }; }
+                    if bits != 0 { c.put(at + column, top + row, char::from_u32(0x2800 + bits).unwrap_or(' '), shade(row * 2 + 1), th.panel); }
+                }
+            }
+            at += width + 1;
+        }
+    }
+    fn draw_blocks(&self, c: &mut Canvas, history: &VecDeque<(Instant, f64)>, plot: Plot, rows: usize) {
+        let th = c.theme;
+        let (x, y, w) = (self.x, self.y, self.w);
+        let ascii = plot.style == Style::Ascii;
         let height = (rows * 2) as f64;
         for i in 0..w - 4 {
             let Some(v) = plot.time((w - 5 - i) * 2).and_then(|t| value_at(history, t)) else { continue };
@@ -1385,7 +2072,7 @@ mod tests {
         let t = Instant::now(); let mut a = App::new(Settings::default(), true); let mut c = Canvas::new(120, 34);
         a.set_modules(vec![module("alpha", Status::Available, &[]), module("beta", Status::On, &["action fix Fix it", "note All right"])], t);
         a.handle(Input::Char('s'), t);
-        for _ in 0..7 { a.handle(Input::Down, t); }
+        for _ in 0..ITEMS.len() { a.handle(Input::Down, t); }
         let row = |a: &App| a.drawer_rows()[a.editing.unwrap()];
         assert_eq!(row(&a), DrawerRow::Module(0));
         a.handle(Input::Enter, t); assert_eq!(a.take_requests(), [Request::Toggle("alpha".into())]);
@@ -1420,18 +2107,190 @@ mod tests {
             a.draw(&mut c, after(t, s * 1000 + 500));
         }
         let text = screen(&c);
-        let top = text.lines().nth(1).unwrap();
+        let top = text.lines().nth(2).unwrap();
         assert!(["CPU", "GPU", "RAM", "NPU 59%"].iter().all(|p| top.contains(p)), "{text}");
-        let right: String = text.lines().skip(2).take(10).map(|l| l.chars().skip(92).collect::<String>()).collect();
+        let right: String = text.lines().skip(3).take(10).map(|l| l.chars().skip(92).collect::<String>()).collect();
         assert!(right.contains(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch)), "its graph is drawn: {text}");
         assert!(text.contains("Memory 1.0 GiB"));
         // Without room for a fourth graph, it is one more value.
         let mut narrow = Canvas::new(70, 30); a.draw(&mut narrow, after(t, 20_000));
         let text = screen(&narrow);
-        assert!(!text.lines().nth(1).unwrap().contains("NPU") && text.lines().any(|l| l.contains("│ NPU")), "{text}");
+        assert!(!text.lines().nth(2).unwrap().contains("NPU") && text.lines().any(|l| l.contains("│ NPU")), "{text}");
         for (w, h) in [(56, 12), (90, 18), (300, 60)] { a.draw(&mut Canvas::new(w, h), after(t, 21_000)); }
         a.set_modules(vec![module("npu", Status::Off, &[])], after(t, 22_000)); a.draw(&mut c, after(t, 22_000));
         assert!(!screen(&c).lines().take(14).any(|l| l.contains("NPU")) && a.graphs.is_empty());
+    }
+    #[test] fn titles_and_keys_are_labels_where_they_can_be_drawn() {
+        let t = Instant::now(); let mut a = App::new(Settings::default(), true); let mut c = Canvas::new(140, 36);
+        let view = module("cell", Status::On, &["data 0 A|1", "card 0 State|x|y", "chart 0 Day|80%|100%,0%|a,b|20,40"]);
+        a.set_modules(vec![view.clone()], t); a.draw(&mut c, t); let plain = screen(&c);
+        // Without any module: it is ours. A module can change the ends.
+        a.look = Look::Shapes; a.draw(&mut c, t); let ours = screen(&c);
+        a.set_modules(vec![view.clone(), module("look", Status::On, &["label ▶ ◀ →"])], t); a.draw(&mut c, t); assert!(screen(&c).contains("▶CPU◀"));
+        a.set_modules(vec![view], t); a.draw(&mut c, t); assert_eq!(screen(&c), ours);
+        let text = screen(&c);
+        let square = |text: &str| text.contains(['┌', '┐', '└', '┘']);
+        assert!(!square(&text) && ['╭', '╮', '╰', '╯'].iter().all(|ch| text.matches(*ch).count() >= 4), "{text}");
+        assert!(["\u{e0b6}RUST TERMINAL TASK MONITOR\u{e0b0} read-only\u{e0b4}", "\u{e0b6}CPU\u{e0b4}", "\u{e0b6}S\u{e0b0}settings\u{e0b4}"].iter().all(|p| text.contains(p)), "{text}");
+        // The click on the key of the settings is where it is drawn.
+        let (x0, x1, y) = a.layout.settings_toggle.unwrap();
+        assert_eq!(text.lines().nth(y).unwrap().chars().skip(x0).take(x1 - x0).collect::<String>(), "\u{e0b6}S\u{e0b0}settings\u{e0b4}");
+        a.handle(Input::Char('1'), t); a.draw(&mut c, t); let text = screen(&c);
+        assert!(!square(&text) && ['╭', '╮', '╰', '╯'].iter().all(|ch| text.matches(*ch).count() == 1), "{text}");
+        assert!(["MONITOR\u{e0b0}  CELL\u{e0b4}", "\u{e0b6}STATE\u{e0b4}", "\u{e0b6}DAY\u{e0b4} 80% ", "\u{e0b6}Esc\u{e0b0}back\u{e0b4} \u{e0b6}Space\u{e0b0}pause\u{e0b4}"].iter().all(|p| text.contains(p)), "{text}");
+        a.settings.drawing = Drawing::Ascii; a.draw(&mut c, t); assert!(screen(&c).is_ascii());
+        a.settings.drawing = Drawing::Auto; a.handle(Input::Escape, t);
+        a.set_modules(vec![module("cell", Status::On, &["data 0 A|1", "card 0 State|x|y", "chart 0 Day|80%|100%,0%|a,b|20,40"])], t); a.look = Look::Plain; a.draw(&mut c, t);
+        assert_eq!(screen(&c), plain);
+    }
+    #[test] fn only_what_the_window_can_draw_is_used() {
+        let t = Instant::now(); let mut a = App::new(Settings::default(), true); let mut c = Canvas::new(120, 34);
+        for ms in (0..3000).step_by(100) { a.sample(Some(60.0), Some((8 << 30, 16 << 30)), after(t, ms)); a.draw(&mut c, after(t, ms)); }
+        a.set_modules(vec![module("look", Status::On, &["data 0 A|1", "symbol \u{e908}", "icon ram ★"])], t);
+        let private = |c: char| ('\u{e000}'..='\u{f8ff}').contains(&c);
+        let mut shown = |look| { a.set_look(look, false); c.sent.clear(); a.draw(&mut c, after(t, 3000)); let mut sent = String::new(); c.flush(&mut sent); (screen(&c), sent) };
+        // Nothing that could be seen as an empty box. What is ordinary text stays.
+        let (text, _) = shown(Look::Plain); assert!(!text.contains(private) && text.contains("★ RAM") && text.contains('┌'), "{text}");
+        let (text, sent) = shown(Look::Shapes); assert!(text.contains("\u{e0b6}CPU\u{e0b4}") && text.contains('╭') && !text.contains('\u{e900}') && sent.contains('\u{28ff}'), "{text}");
+        let (text, sent) = shown(Look::Own); assert!(text.contains("\u{e900} CPU") && sent.contains('\u{28ff}'));
+        let (text, sent) = shown(Look::Memory); // the icon in two halves, and the bars and graphs with ours
+        assert!(text.contains("\u{ef38}\u{ef39}CPU") && text.contains("\u{ef48}\u{ef49}LOOK") && !sent.contains('\u{28ff}') && sent.contains('\u{ef37}') && !text.contains(|c| ('\u{e900}'..='\u{ef1f}').contains(&c)), "{text}");
+        assert_eq!((filled(0xff), filled(0x40), filled(0xc0), filled(0x80), filled(0x01), filled(0)), (Some(23), Some(4 + 1 - 1 + 1 - 1), Some(5), Some(0), None, None));
+        assert_eq!((filled(UPPER), filled(0xff & !UPPER)), (Some(94), Some(11)));
+        let (text, sent) = shown(Look::Symbols); assert!(text.contains("\u{e900} CPU") && !sent.contains(|c| ('\u{2800}'..='\u{28ff}').contains(&c)) && sent.contains('\u{ecff}'));
+    }
+    #[test] fn our_icons_are_in_the_font_and_only_once() {
+        let mut names: Vec<_> = PROGRAMS.iter().flat_map(|p| p.1.split(' ')).collect();
+        let total = names.len(); names.sort_unstable(); names.dedup(); assert_eq!(names.len(), total);
+        assert!(PROGRAMS.iter().map(|p| p.0).chain(PARTS.iter().map(|p| p.1)).all(|c| ICONS.contains(&c)));
+        assert_eq!((own_icon("exe:chrome.exe"), own_icon("exe:system").is_some(), own_icon("exe:x.exe"), own_icon("module:disk")), (Some('\u{e90b}'), true, None, None));
+    }
+    #[test] fn a_module_can_bring_its_own_icons() {
+        let t = Instant::now(); let mut a = App::new(Settings::default(), true); let mut c = Canvas::new(120, 80);
+        // 60 drawings, each one for a program: more than fit in the window at once.
+        let art = |i: usize| format!("{:03x}{}", i + 1, "000".repeat(11));
+        let mut lines: Vec<String> = (0..60).map(|i| format!("drawing d{i} {}", art(i))).chain((0..60).map(|i| format!("icon exe:p{}.exe @d{i}", i + 1))).collect();
+        lines.extend(["drawing own 800".to_string() + &"000".repeat(11), "symbol @own".into(), "data 0 A|1".into()]);
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        a.set_modules(vec![module("cats", Status::On, &lines)], t);
+        let rows = |from: u32, n: u32| (from..from + n).map(|pid| (pid, Some(f64::from(500 - pid) / 10.0), 1)).collect::<Vec<_>>();
+        let mut frame = |a: &mut App, look, keeps, from, n| {
+            a.set_look(look, keeps); a.ingest(snapshot(1, 5.0, &rows(from, n)), t); c.sent.clear();
+            let mut sent = String::new(); a.draw(&mut c, after(t, 100)); c.flush(&mut sent); (screen(&c), sent)
+        };
+        let codes = |text: &str| { let mut all: Vec<char> = text.lines().filter_map(|l| l.chars().nth(2).filter(|c| ('\u{ef20}'..='\u{ef7f}').contains(c))).collect(); all.sort_unstable(); all.dedup(); all.len() };
+        for (look, room) in [(Look::Memory, 35), (Look::Own, 48), (Look::Symbols, 48)] {
+            // 20 at once, all different, each one sent once, and none of our codes.
+            let (text, sent) = frame(&mut a, look, true, 1, 20);
+            assert_eq!((codes(&text), sent.matches("\x1bP1;").count()), (20, 21), "{look:?} {text}");
+            assert!(sent.find("\x1bP1;").unwrap() < sent.find("\x1b[?2026h").unwrap() && !text.contains(|c| (FIRST_DRAWING..=LAST_DRAWING).contains(&c)), "{text}");
+            // Nothing new on the screen: nothing is sent again.
+            let mut again = String::new(); let mut same = Canvas::new(120, 80); a.draw(&mut same, after(t, 200)); same.flush(&mut again); assert!(!again.contains("\x1bP1;"));
+            // Too many: those that do not fit have no icon, and nothing strange.
+            let (text, _) = frame(&mut a, look, true, 1, 60);
+            assert!(codes(&text) <= room && codes(&text) >= room - 5 && !text.contains(|c| (FIRST_DRAWING..=LAST_DRAWING).contains(&c)), "{look:?} {}", codes(&text));
+        }
+        // Scrolling through all of them, the places are used again.
+        a.set_look(Look::Memory, true); let mut seen = 0; let mut c2 = Canvas::new(120, 80);
+        for from in (1..=41).step_by(10) { for i in 0..6 { a.ingest(snapshot(1, 5.0, &rows(from, 20)), t); let mut out = String::new(); a.draw(&mut c2, after(t, 300 + i)); c2.flush(&mut out); seen += out.matches("\x1bP1;").count(); } assert_eq!(codes(&screen(&c2)), 20, "{from}"); }
+        assert!(seen >= 60, "{seen}");
+        // A window that keeps nothing shows ours.
+        let (text, sent) = frame(&mut a, Look::Own, false, 1, 20);
+        assert!(!sent.contains("\x1bP1;") && text.contains("\u{e903} p1.exe"), "{text}");
+        assert!(!frame(&mut a, Look::Plain, false, 1, 20).0.contains(|c| c >= '\u{e000}'));
+    }
+    #[test] fn a_drawing_is_sent_as_the_window_expects() {
+        let mut dots = [0u32; 32]; (dots[0], dots[7], dots[31]) = (0x8000_0001, 0x0001_0000, 0x4000_0000);
+        let mut out = String::new(); send(&mut out, 26, 'x', Some(dots));
+        let cells: Vec<Vec<String>> = out.strip_prefix("\x1bP1;26;1;16;1;2;32;1{ @").unwrap().strip_suffix("\x1b\\").unwrap().split(';').map(|c| c.split('/').map(str::to_owned).collect()).collect();
+        assert_eq!((cells.len(), cells[0].len(), cells[1].len()), (2, 6, 6));
+        assert_eq!((cells[0][0].as_str(), cells[1][0].as_str()), ("@???????????????", "???????????????@"));
+        assert_eq!((&cells[0][1][15..], &cells[0][5][..2]), ("A", "?A"));
+        // One of ours goes back to its place as it was.
+        out.clear(); send(&mut out, 24, '\u{e901}', None);
+        assert!(DRAWINGS.contains(out.split_once("{ @").unwrap().1.trim_end_matches("\x1b\\")) && out.matches(';').count() == 8);
+    }
+    #[test] fn a_module_can_have_a_detailed_view() {
+        let t = Instant::now(); let mut a = App::new(Settings::default(), true); let mut c = Canvas::new(140, 36);
+        let lines = ["data 0 Charge|80%|80", "card 0 State|On battery|3 h left", "card 1 Energy|40 / 50 Wh||80", "group 0 Battery", "group 1 Power", "fact 8 Voltage|12 V", "chart 0 Last 24 h|80%|100%,50%,0%|21:00,9:00,21:00|20,40+,60,80-,100|battery,plugged,saver", "trend 0 30,50,70", "chart 1 Power|6 W|12 W,6 W|-5 min,now|50,60", "fact 0 Health|92%", "fact 1 Cycles|213"];
+        let modules = |status| vec![module("alpha", Status::On, &["data 0 A|1"]), module("cell", status, &lines)];
+        a.set_modules(modules(Status::On), t); a.draw(&mut c, t); let general = screen(&c);
+        assert!(general.contains(" 1 details ") && general.contains("1 details  "), "{general}");
+        a.handle(Input::Char('1'), t); a.draw(&mut c, t);
+        let text = screen(&c);
+        assert!(["RUST TERMINAL TASK MONITOR / CELL", "├─ LAST 24 H 80% ─", "■ battery ■ plugged ■ saver ", "100%", "50%", " 0%", "21:00", "9:00", "POWER 6 W", "Health", "213", "┌─ STATE ─", "3 h left", "40 / 50 Wh", "├─ BATTERY ─", "Voltage", "⣿"].iter().all(|p| text.contains(p)), "{text}");
+        a.handle(Input::Char('1'), t); a.draw(&mut c, t); assert_eq!(screen(&c), general);
+        // A click on its box opens it, and on the way back closes it. Turned off, it closes by itself.
+        let (x, y) = { let v = &a.view_areas[0]; (v.0 + 3, v.1 + 1) };
+        a.handle(Input::Click(x, y), t); a.draw(&mut c, t); assert_eq!(screen(&c), text);
+        a.handle(Input::Click(2, 0), t); assert!(a.view().is_some()); a.handle(Input::Click(2, 35), t); a.draw(&mut c, t); assert_eq!(screen(&c), general);
+        a.handle(Input::Char('1'), t); assert!(a.view().is_some());
+        for (w, h) in [(56, 12), (56, 40), (90, 14), (400, 60)] { for d in [Drawing::Ascii, Drawing::Blocks, Drawing::Braille] {
+            a.settings.drawing = d; let mut c = Canvas::new(w, h); a.draw(&mut c, t); assert!(d != Drawing::Ascii || screen(&c).is_ascii(), "{}", screen(&c));
+        }}
+        a.set_modules(modules(Status::Off), t); a.draw(&mut c, t); assert!(screen(&c).contains("PROCESS ("));
+    }
+    #[test] fn boxes_keep_the_gaps_of_the_graphs() {
+        for panels in 2..=5 { for w in [90, 120, 150, 212, 300] {
+            let width = (w - 1 - panels) / panels;
+            let place = |i: usize| { let x = 1 + i * (width + 1); (x, if i + 1 == panels { w - 1 - x } else { width }) };
+            let gaps: Vec<usize> = (1..panels).map(|i| place(i).0 - 1).collect();
+            for boxes in 1..=panels * 2 {
+                let all = under(boxes, panels, place);
+                assert_eq!((all.len(), all[0].0, all[boxes - 1].0 + all[boxes - 1].1), (boxes, 1, w - 1));
+                assert!(all.windows(2).all(|b| b[0].0 + b[0].1 + 1 == b[1].0), "one blank between boxes: {all:?}");
+                let own: Vec<usize> = all.iter().skip(1).map(|b| b.0 - 1).collect();
+                assert!(if boxes <= panels { own.iter().all(|g| gaps.contains(g)) } else { gaps.iter().all(|g| own.contains(g)) }, "{panels} {boxes} {w}");
+            }
+        }}
+    }
+    #[test] fn the_speed_goes_on_the_graph_and_units_are_a_setting() {
+        let t = Instant::now(); let mut a = App::new(Settings::default(), true); let mut c = Canvas::new(120, 34);
+        a.draw(&mut c, t); assert!(!screen(&c).contains("GHz"));
+        a.cpu_mhz = Some(2837); a.set_modules(vec![module("beta", Status::On, &["detail cpu 62 °C"])], t); a.draw(&mut c, t);
+        assert!(screen(&c).contains(" 2.84 GHz | 62 °C ─"), "{}", screen(&c));
+        a.handle(Input::Char('s'), t); for _ in 0..6 { a.handle(Input::Down, t); }
+        a.draw(&mut c, t); assert!(screen(&c).contains("MiB/s"));
+        a.handle(Input::Right, t); a.draw(&mut c, t);
+        assert!(screen(&c).contains("Mbit/s") && a.take_changes() == [Item::Units] && a.settings.units == Units::Bits);
+        // Letters that used to change the drawing: now it is only in the settings.
+        a.handle(Input::Escape, t); a.handle(Input::Char('a'), t); a.handle(Input::Char('d'), t);
+        assert!(a.take_changes().is_empty() && a.settings.drawing == Drawing::Auto);
+    }
+    #[test] fn a_module_can_show_the_values_in_large_characters() {
+        let t = Instant::now(); let mut a = App::new(Settings::default(), true); let mut c = Canvas::new(238, 40);
+        let glyphs: Vec<String> = "0123456789.%".chars().flat_map(|ch| [(0, "###/#.#/###"), (1, "#####/#...#/#...#/#...#/#...#/#...#/#####")].map(|(size, d)| format!("glyph {size} {ch} {d}"))).collect();
+        let mut lines: Vec<&str> = glyphs.iter().map(String::as_str).collect();
+        lines.extend(["ascii 0 0  _ ,| |,|_|", "ascii 0 9  _ ,|_|, _|", "ascii 0 .  , ,.", "ascii 0 % o /, / ,/ o", "large ram modules", "graph 0 NPU|12%|12"]);
+        let view = |status, readings| { let mut v = module("big", status, &lines); v.output.readings = readings; v };
+        a.settings.drawing = Drawing::Blocks;
+        a.ingest_gpu(gpu(40.0, &[]), t); a.draw(&mut c, t);
+        for i in 0..200 { a.sample(Some(90.0), Some((9, 10)), after(t, i * 250)); a.draw(&mut c, after(t, i * 250)); }
+        (a.memory, a.target_ram, a.shown_ram) = (Some((9, 10)), 90.0, 90.0);
+        let at = after(t, 50_000);
+        a.draw(&mut c, at); let before = screen(&c);
+        a.set_modules(vec![view(Status::On, 1)], at); a.draw(&mut c, at);
+        let text = screen(&c);
+        // Four graphs of 59 columns: RAM is the third and the NPU the fourth.
+        let part = |line: usize, panel: usize| text.lines().nth(line + 1).unwrap().chars().skip(1 + panel * 59).take(58).collect::<String>();
+        assert!(!part(7, 0).contains('├') && !part(7, 1).contains('├') && part(3, 2).contains("▀▀▀▀▀ ▀▀▀▀▀") && part(3, 3).contains("▀▀▀▀▀"), "{text}");
+        // A division of the panel: its lines join the border, and the value is not repeated in the title.
+        assert!(part(1, 2).starts_with("┌─ RAM ──") && part(1, 2).contains('┬') && part(7, 2).starts_with("├──") && part(7, 2).contains('┘'), "{text}");
+        assert!(part(1, 1).contains("GPU 40.0%") && part(10, 2).contains('▀'), "the rest stays: {text}");
+        // With graphs in braille they are also in braille, with round corners.
+        a.settings.drawing = Drawing::Braille; let mut fine = Canvas::new(238, 40); a.draw(&mut fine, at);
+        let row = screen(&fine).lines().nth(4).unwrap().chars().skip(121).take(5).collect::<String>();
+        assert_eq!(row, "⣾⠛⠛⠛⣷", "{}", screen(&fine));
+        // Smaller when there is less room, and nothing if it does not fit or in ASCII.
+        let mut low = Canvas::new(150, 24); a.draw(&mut low, at); let text = screen(&low);
+        assert!(text.contains("⣾⠛⣷ ⣾⠛⣷") && !text.contains("⣾⠛⠛⠛⣷"), "{text}");
+        for (w, h) in [(56, 12), (56, 40), (400, 60)] { a.draw(&mut Canvas::new(w, h), at); }
+        a.settings.drawing = Drawing::Ascii; a.draw(&mut c, at);
+        // In ASCII it uses the text of the module. Without a drawing for some character, the value stays in the title.
+        let text = screen(&c);
+        assert!(text.contains("|  _   _     _  o / |") && text.contains("| |_| | |   | |  /  |") && text.contains("|  _| |_| . |_| / o |") && text.contains("NPU 12%") && text.is_ascii(), "{text}");
+        a.settings.drawing = Drawing::Blocks;
+        a.set_modules(vec![view(Status::Off, 2)], at); a.draw(&mut c, at); assert_eq!(screen(&c), before, "no trace");
     }
     #[test] fn modules_add_settings_themes_facts_and_a_column_to_sort_by() {
         let t = Instant::now(); let mut c = Canvas::new(140, 34); let mut a = App::new(Settings::default(), true);
@@ -1446,13 +2305,13 @@ mod tests {
         let (x, y) = (a.layout.extra_x + 1, a.layout.list_y - 1);
         a.handle(Input::Click(x, y), t); assert_eq!(pids(&a), [1, 3, 2]);
         // Its setting is one more row, and goes round in both directions.
-        a.handle(Input::Char('s'), t); for _ in 0..8 { a.handle(Input::Down, t); }
+        a.handle(Input::Char('s'), t); for _ in 0..ITEMS.len() { a.handle(Input::Down, t); }
         assert_eq!(a.drawer_rows()[a.editing.unwrap()], DrawerRow::Option(0, 0));
         a.draw(&mut c, t); assert!(screen(&c).contains("Unit") && screen(&c).contains("MiB"));
         a.handle(Input::Right, t); a.handle(Input::Left, t);
         assert_eq!(a.take_requests(), [Request::Set("beta".into(), "unit".into(), "bits".into()), Request::Set("beta".into(), "unit".into(), "auto".into())]);
         // Its theme comes after those of the program.
-        for _ in 0..7 { a.handle(Input::Up, t); }
+        for _ in 0..ITEMS.len() - 1 { a.handle(Input::Up, t); }
         for _ in 0..5 { a.handle(Input::Right, t); }
         a.draw(&mut c, t); assert_eq!((a.take_changes(), c.theme.bg, a.theme.as_str()), (vec![Item::Colors], (16, 32, 48), "beta.sea"));
         assert!(screen(&c).contains("Sea"));
@@ -1468,10 +2327,12 @@ mod tests {
         let mut a = App::new(Settings::default(), true);
         a.ingest(snapshot(1, 5.0, &[(1, Some(9.0), 1), (2, Some(5.0), 1)]), t);
         a.draw(&mut c, t); let before = screen(&c);
-        let on = |status| vec![module("beta", status, &["data 0 Read|3.4 MiB/s|50", "data 1 Write|0 B/s", "column I/O", "cell 2 77 KiB", "show", "icon cpu \u{f2db}", "icon process \u{f013}", "icon exe:p2.exe \u{f268}"])];
+        a.look = Look::Own;
+        let on = |status| vec![module("beta", status, &["data 0 Read|3.4 MiB/s|50", "data 1 Write|0 B/s", "column I/O", "cell 2 77 KiB", "show", "icon cpu \u{e907}", "icon process \u{e906}", "icon exe:p2.exe \u{e910}"])];
         a.set_modules(on(Status::On), t); a.draw(&mut c, t);
         let text = screen(&c);
-        for part in ["BETA", "Read  3.4 MiB/s", "Write 0 B/s", "I/O", "77 KiB", "\u{f2db} CPU", "\u{f013} p1.exe", "\u{f268} p2.exe"] { assert!(text.contains(part), "{part}: {text}"); }
+        for part in ["BETA", "Read  3.4 MiB/s", "Write 0 B/s", "I/O", "77 KiB", "\u{e907} CPU", "\u{e906} p1.exe", "\u{e910} p2.exe"] { assert!(text.contains(part), "{part}: {text}"); }
+        a.look = Look::Plain;
         // Two modules share the line; in a low window each one takes a single line without a box.
         let two = |a: &mut App| a.set_modules(vec![module("one", Status::On, &["data 0 Read|1 B/s|5"]), module("two", Status::On, &["data 0 Down|2 B/s|5", "data 1 Up|3 B/s"])], t);
         two(&mut a); a.draw(&mut c, t);
@@ -1487,12 +2348,23 @@ mod tests {
     }
     #[test] fn cpu_detail_click_and_back_with_small_grid(){
         let t=Instant::now();let mut a=App::new(Settings::default(),true);a.enable_cpu_detail();
-        let mut c=Canvas::new(120,36);a.draw(&mut c,t);
+        let mut c=Canvas::new(120,38);a.draw(&mut c,t);
         a.handle(Input::Click(3,3),t);assert!(a.cpu_detail_open());
         a.ingest_cpu_detail(CpuDetailView{name:"CPU Demo".into(),logical:14,physical:Some(12),sockets:Some(1),base_mhz:Some(1300),current_mhz:Some(900),uptime_secs:100,usages:vec![Some(25.0);14],threads:Some(100),handles:None,l1_kb:None,l2_kb:None,l3_kb:None},t);
-        a.draw(&mut c,t);assert!(screen(&c).contains("CPU Demo")&&screen(&c).contains("CPU 14"));
+        a.draw(&mut c,t);assert!(screen(&c).contains("CPU Demo")&&screen(&c).contains(" 14 ─"));
         let d=a.cpu_detail.clone().unwrap();a.ingest_cpu_detail(d,t+Duration::from_secs(2));
         a.draw(&mut c,t+Duration::from_secs(2));assert!(screen(&c).chars().any(|ch|('\u{2801}'..='\u{28ff}').contains(&ch)));
+        // One grid from side to side, with shared lines.
+        let text=screen(&c);assert!(text.contains('┼')&&text.lines().nth(3).unwrap().starts_with(" ┌ 01 ─")&&text.lines().nth(3).unwrap().trim_end().chars().count()==119,"{text}");
+        // The facts are a table in the cells left over.
+        assert!(text.contains("│ Logical ")&&text.contains(" 14 │"),"{text}");
+        for total in [1,2,4,6,8,12,14,16,20,24,32,64,128,256]{for (w,h) in [(54,9),(118,27),(118,33),(210,52)]{
+            let p=cpu_plan(total,11,w,h);
+            assert!(p.cols*13<w&&p.rows*4<p.height&&p.height+p.strip==h&&(!p.beside||p.cols*p.rows>total),"{total} {w} {h}");
+        }}
+        let p=cpu_plan(14,11,148,39);assert_eq!((p.cols,p.rows,p.beside),(4,4,true));
+        let p=cpu_plan(8,11,118,27);assert_eq!((p.cols,p.rows,p.beside),(4,2,false));
+        a.settings.drawing=Drawing::Ascii;a.draw(&mut c,t+Duration::from_secs(2));let text=screen(&c);assert!(text.is_ascii()&&text.contains("+ 02 ---")&&!text.contains("++"),"{text}");a.settings.drawing=Drawing::Auto;
         let mut small=Canvas::new(56,12);a.draw(&mut small,t);a.handle(Input::PageDown,t);a.draw(&mut small,t);
         assert!(a.handle(Input::Escape,t));assert!(!a.cpu_detail_open()&&a.cpu_histories.is_empty());
     }
@@ -1601,9 +2473,9 @@ mod tests {
         a.handle(Input::Char('s'), t); a.draw(&mut wide, t);
         let text = screen(&wide);
         assert!(text.contains("SETTINGS") && text.contains("p1.exe") && text.contains("Saved in taskmon.ini"), "{text}");
-        assert_eq!(a.layout.set.y, 2, "drawer starts immediately under its title");
+        assert_eq!(a.layout.set.y, 3, "drawer starts immediately under its title");
         assert_eq!(a.layout.list_w, 120 - SETTINGS_WIDTH);
-        assert!(text.lines().nth(1).unwrap().chars().skip(120 - SETTINGS_WIDTH).collect::<String>().contains("SETTINGS"));
+        assert!(text.lines().nth(2).unwrap().chars().skip(120 - SETTINGS_WIDTH).collect::<String>().contains("SETTINGS"));
         let (button_x, _, button_y) = a.layout.settings_toggle.unwrap();
         a.handle(Input::Click(button_x, button_y), t); a.draw(&mut wide, t);
         assert!(a.editing.is_none() && a.layout.list_w == 120);
@@ -1625,7 +2497,7 @@ mod tests {
         // Hiding the graphics card also removes its order.
         a.handle(Input::Char('g'), t); assert_eq!(pids(&a), [2, 1]);
         for _ in 0..9 { a.handle(Input::Down, t); }
-        a.handle(Input::Enter, t); a.draw(&mut wide, t);
+        a.handle(Input::Up, t); a.handle(Input::Enter, t); a.handle(Input::Down, t); a.draw(&mut wide, t);
         assert!(!a.has_gpu() && pids(&a) == [1, 2] && screen(&wide).contains("Desactivada"));
         // Every row can be reached in the smallest window.
         let mut small = Canvas::new(MIN_WIDTH, MIN_HEIGHT);
@@ -1638,13 +2510,27 @@ mod tests {
         assert!(a.handle(Input::Escape, t) && a.editing.is_none());
         assert!(!a.handle(Input::Escape, t));
     }
+    #[test] fn the_title_and_the_keys_have_a_blank_line_if_there_is_room() {
+        let t = Instant::now(); let mut a = App::new(Settings::default(), true); a.enable_cpu_detail();
+        a.ingest(snapshot(1, 5.0, &(1..60).map(|p| (p, Some(1.0), 1)).collect::<Vec<_>>()), t);
+        a.set_modules(vec![module("cell", Status::On, &["data 0 A|1", "card 0 State|x|y", "chart 0 Day|80%|100%,0%|a,b|20,40"])], t);
+        let detail = |a: &mut App| a.ingest_cpu_detail(CpuDetailView { name: "Demo".into(), logical: 8, physical: None, sockets: None, base_mhz: None, current_mhz: None, uptime_secs: 1, usages: vec![Some(5.0); 8], threads: None, handles: None, l1_kb: None, l2_kb: None, l3_kb: None }, t);
+        let empty = |c: &Canvas, y: usize| screen(c).lines().nth(y).unwrap().trim().is_empty();
+        for key in ['\u{0}', '1', 'i', 's'] {
+            if key != '\u{0}' { a.handle(Input::Char(key), t); }
+            if key == 'i' { detail(&mut a); }
+            for h in [20, 30, 50] { let mut c = Canvas::new(110, h); a.draw(&mut c, t); assert!(empty(&c, 1) && empty(&c, h - 2) && !empty(&c, 0) && !empty(&c, 2) && !empty(&c, h - 1), "{key:?} {h} {}", screen(&c)); }
+            let mut low = Canvas::new(110, 16); a.draw(&mut low, t); assert!(!empty(&low, 1), "{key:?} {}", screen(&low));
+            if key != '\u{0}' { a.handle(Input::Escape, t); }
+        }
+    }
     #[test] fn split_frames_send_each_area_apart_and_lose_nothing() {
         let t = Instant::now(); let mut a = App::new(Settings::default(), true); let (w, h) = (120, 30);
         let mut c = Canvas::new(w, h); let mut out = String::new();
         let rows = |s: &str| -> Vec<usize> { s.split("\x1b[").filter_map(|p| p.split_once('H')?.0.split_once(';')?.0.parse::<usize>().ok()).map(|y| y - 1).collect() };
         a.ingest(snapshot(1, 5.0, &[(1, Some(9.0), 1), (2, Some(5.0), 1)]), t);
         a.draw(&mut c, t); c.flush(&mut out);
-        let y = panel_height(h) + 1;
+        let y = under_panels(h);
         a.ingest(snapshot(2, 60.0, &[(1, Some(1.0), 1), (2, Some(50.0), 1)]), after(t, 100)); a.sample(Some(60.0), None, after(t, 100));
         a.draw(&mut c, after(t, 200));
         assert_eq!((a.part(0, h), a.part(1, h), a.part(2, h)), (Part::Above(y), Part::Above(y), Part::Below(y)));
@@ -1675,7 +2561,7 @@ mod tests {
         let t = Instant::now(); let mut q = VecDeque::new();
         for i in 0..80 { push(&mut q, after(t, i * 250), 50.0); }
         let mut c = Canvas::new(20, 9);
-        let p = Panel { x: 0, y: 0, w: 20, h: 9, title: "T", value: String::new(), note: String::new(), level: 0.0, ceiling: 100.0, colors: &NIGHT.cpu };
+        let p = Panel { x: 0, y: 0, w: 20, h: 9, title: "T", large: None, value: String::new(), note: String::new(), level: 0.0, ceiling: 100.0, colors: &NIGHT.cpu };
         // 6 rows of 4 dots: 24 heights. A value of 54% takes 13 dots: three full cells and one dot.
         for (v, edge, full) in [(50.0, ' ', 3), (54.2, '\u{28c0}', 3)] {
             for s in &mut q { s.1 = v; }

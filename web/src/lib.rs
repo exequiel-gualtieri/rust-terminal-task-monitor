@@ -17,12 +17,13 @@ mod settings;
 mod tui;
 use std::time::{Duration, Instant};
 use settings::{Colors, Drawing, Lang, Settings};
-use tui::{App, Canvas, Input};
+use module_api::{Listing, Request};
+use tui::{App, Canvas, Input, Look};
 
 const WARM_UP: f64 = 30.0;
 const BURST: f64 = 11.0;
 
-pub struct Demo { app: App, canvas: Canvas, text: String, origin: Instant, time: f64, next_graph: f64, next_rows: f64, next_gpu: f64, sequence: u64, burst_at: f64 }
+pub struct Demo { app: App, canvas: Canvas, text: String, origin: Instant, time: f64, next_graph: f64, next_rows: f64, next_gpu: f64, sequence: u64, samples: u64, burst_at: f64, modules: [bool; 4], es: bool }
 impl Demo {
     fn burst(&self, t: f64) -> f64 {
         let t = t - self.burst_at;
@@ -39,15 +40,30 @@ impl Demo {
             self.next_graph = t + tui::GRAPH_PERIOD.as_secs_f64();
         }
         if t >= self.next_rows {
-            self.sequence += 1;
-            self.app.ingest(simulation::snapshot(t, burst, self.sequence), now);
+            self.samples += 1;
+            self.app.ingest(simulation::snapshot(t, burst, self.samples), now);
+            self.show_modules(t);
             self.next_rows = t + self.app.settings.interval as f64 / 1000.0;
         }
         if self.app.settings.gpu && t >= self.next_gpu {
             self.app.ingest_gpu(Some(simulation::gpu(t, burst)), now);
             self.next_gpu = t + 0.5;
         }
+        // The modules are made up too: here they are only turned on and off.
+        for request in self.app.take_requests() {
+            match request {
+                Request::Toggle(id) => if let Some(i) = simulation::modules::IDS.iter().position(|x| *x == id) { self.modules[i] = !self.modules[i]; self.show_modules(t); },
+                Request::Remove(id) => if let Some(i) = simulation::modules::IDS.iter().position(|x| *x == id) { self.modules[i] = false; self.show_modules(t); },
+                Request::List => self.app.set_listing(Listing::Ready { rejected: 0 }),
+                _ => {}
+            }
+        }
         self.app.draw(&mut self.canvas, now);
+    }
+    fn show_modules(&mut self, t: f64) {
+        self.sequence += 1;
+        let views = simulation::modules::views(t, self.burst(t), self.sequence, self.es, self.modules);
+        self.app.set_modules(views, self.now());
     }
 }
 
@@ -59,7 +75,9 @@ pub extern "C" fn demo_new(columns: usize, rows: usize, style: u32, spanish: u32
     let zero: Instant = unsafe { std::mem::zeroed() };
     let settings = Settings { lang: if spanish == 0 { Lang::En } else { Lang::Es }, drawing: [Drawing::Auto, Drawing::Blocks, Drawing::Ascii][style.min(2) as usize], ..Settings::default() };
     let mut demo = Demo { app: App::new(settings, true), canvas: Canvas::new(columns, rows), text: String::new(),
-        origin: zero + Duration::from_secs(3600), time: 0.0, next_graph: 0.0, next_rows: 0.0, next_gpu: 0.0, sequence: 0, burst_at: WARM_UP + 2.0 };
+        origin: zero + Duration::from_secs(3600), time: 0.0, next_graph: 0.0, next_rows: 0.0, next_gpu: 0.0, sequence: 0, samples: 0, burst_at: WARM_UP + 2.0, modules: [true; 4], es: spanish != 0 };
+    // The page draws the labels, the corners and the icons, as the windows do.
+    demo.app.set_look(Look::Own, false);
     // Starts with a full graph.
     for i in 0..(WARM_UP * 15.0) as u32 { demo.advance(f64::from(i) / 15.0); }
     Box::into_raw(Box::new(demo))

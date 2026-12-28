@@ -1,7 +1,7 @@
 //! Graphics card use, read from the performance counters Windows keeps for Task Manager.
 //! Read-only and without administrator rights. It only asks DXGI for the memory size of each card.
 use crate::model::{gpu_luid, gpu_usage, GpuSample};
-use std::{ffi::c_void, mem::{size_of, zeroed}, ptr::{null, null_mut}};
+use std::{collections::HashSet, ffi::c_void, mem::{size_of, zeroed}, ptr::{null, null_mut}};
 
 type Handle = *mut c_void;
 const DOUBLE: u32 = 0x200;
@@ -70,14 +70,17 @@ fn adapters() -> Vec<Adapter> {
     found
 }
 
-pub struct Gpu { query: Handle, engines: Handle, dedicated: Handle, shared: Handle, buffer: Vec<u64>, main: Option<Adapter>, warm: bool }
+/// Whether there is a real card, and not only the renderer of Windows.
+pub fn has_card() -> bool { !adapters().is_empty() }
+
+pub struct Gpu { query: Handle, engines: Handle, dedicated: Handle, shared: Handle, buffer: Vec<u64>, main: Option<Adapter>, cards: HashSet<u64>, others: HashSet<u64>, warm: bool }
 impl Gpu {
     /// None if this Windows has no graphics card counters.
     pub fn open() -> Option<Self> {
         let mut query = null_mut();
         // SAFETY: valid output. The query is closed on drop.
         if unsafe { PdhOpenQueryW(null(), 0, &mut query) } != 0 { return None; }
-        let mut gpu = Self { query, engines: null_mut(), dedicated: null_mut(), shared: null_mut(), buffer: Vec::new(), main: None, warm: false };
+        let mut gpu = Self { query, engines: null_mut(), dedicated: null_mut(), shared: null_mut(), buffer: Vec::new(), main: None, cards: HashSet::new(), others: HashSet::new(), warm: false };
         let add = |path: &str| {
             let path: Vec<u16> = path.encode_utf16().chain([0]).collect();
             let mut counter = null_mut();
@@ -91,7 +94,18 @@ impl Gpu {
         gpu.find_main();
         Some(gpu)
     }
-    fn find_main(&mut self) { self.main = adapters().into_iter().max_by_key(|a| a.dedicated); }
+    fn find_main(&mut self) {
+        let found = adapters();
+        self.cards = found.iter().map(|a| a.luid).collect();
+        self.main = found.into_iter().max_by_key(|a| a.dedicated);
+    }
+    /// Windows keeps the NPU in the same counters. Only what DXGI lists is a graphics card.
+    fn only_cards(&mut self, list: &mut Vec<(String, f64)>) {
+        let unknown: HashSet<u64> = list.iter().filter_map(|(name, _)| gpu_luid(name)).filter(|l| !self.cards.contains(l) && !self.others.contains(l)).collect();
+        // A card gets another identifier when its driver restarts, so the list is read again once.
+        if !unknown.is_empty() { self.find_main(); self.others.extend(unknown.difference(&self.cards)); }
+        if !self.cards.is_empty() { list.retain(|(name, _)| gpu_luid(name).is_some_and(|l| self.cards.contains(&l))); }
+    }
 
     /// None if there is no card right now. The first reading has no percentages yet.
     pub fn read(&mut self) -> Option<GpuSample> {
@@ -99,7 +113,8 @@ impl Gpu {
         if unsafe { PdhCollectQueryData(self.query) } != 0 { self.warm = false; return None; }
         let mut sample = GpuSample::default();
         if std::mem::replace(&mut self.warm, true) {
-            let list = self.values(self.engines)?;
+            let mut list = self.values(self.engines)?;
+            self.only_cards(&mut list);
             let (total, processes) = gpu_usage(list.iter().map(|(name, value)| (name.as_str(), *value)));
             (sample.total, sample.processes) = (Some(total), processes);
         }

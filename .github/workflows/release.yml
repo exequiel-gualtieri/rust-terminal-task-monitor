@@ -15,12 +15,12 @@ jobs:
         with:
           submodules: recursive
       - run: cargo test --locked
-      - run: cargo build --release --locked --bin taskmon
+      - run: cargo build --release --locked --bin dotop
       - name: Opens on any PC
         shell: pwsh
         run: |
-          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes('target/release/taskmon.exe'))
-          if ($text -match 'VCRUNTIME140|api-ms-win-crt') { throw 'taskmon.exe needs the Visual C++ runtime' }
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes('target/release/dotop.exe'))
+          if ($text -match 'VCRUNTIME140|api-ms-win-crt') { throw 'dotop.exe needs the Visual C++ runtime' }
       - name: Package
         shell: pwsh
         env:
@@ -29,15 +29,15 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
           if ($env:TAG -ne "v$version") { throw "The tag $env:TAG does not match version $version" }
-          $zip = "taskmon-$env:TAG-windows-x64.zip"
-          Compress-Archive -Path target/release/taskmon.exe, LICENSE, NOTICE, fonts/LICENSE-fonts.txt, README.md -DestinationPath $zip
+          $zip = "dotop-$env:TAG-windows-x64.zip"
+          Compress-Archive -Path target/release/dotop.exe, LICENSE, NOTICE, fonts/LICENSE-fonts.txt, README.md -DestinationPath $zip
           "$((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower())  $zip" | Set-Content "$zip.sha256" -Encoding ascii
       - name: Certify the origin
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
-            target/release/taskmon.exe
-            taskmon-*.zip
+            target/release/dotop.exe
+            dotop-*.zip
       # Optional: only with the VT_API_KEY secret. A failure here does not stop the release.
       - name: VirusTotal
         continue-on-error: true
@@ -47,10 +47,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if (-not $env:VT_API_KEY) { Write-Host '::notice::VT_API_KEY is not set, so VirusTotal is skipped'; exit 0 }
-          $exe = Get-Item target/release/taskmon.exe
+          $exe = Get-Item target/release/dotop.exe
           Invoke-RestMethod https://www.virustotal.com/api/v3/files -Method Post -Headers @{ 'x-apikey' = $env:VT_API_KEY } -Form @{ file = $exe } | Out-Null
           $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
-          "`n[VirusTotal scan of taskmon.exe](https://www.virustotal.com/gui/file/$hash)" | Add-Content .github/release-notes.md
+          "`n[VirusTotal scan of dotop.exe](https://www.virustotal.com/gui/file/$hash)" | Add-Content .github/release-notes.md
       - name: Publish
         shell: pwsh
         env:
@@ -58,6 +58,6 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $zip = "taskmon-$env:TAG-windows-x64.zip"
+          $zip = "dotop-$env:TAG-windows-x64.zip"
           gh release create $env:TAG $zip "$zip.sha256" --verify-tag --notes-file .github/release-notes.md --title "Rust Terminal Task Monitor $env:TAG" --latest
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -14,7 +14,7 @@ type Handle = *mut c_void;
 const CONSOLE: &[u8] = include_bytes!("../fonts/TaskmonConsole.ttf");
 const SYMBOLS: &[u8] = include_bytes!("../fonts/TaskmonSymbols.ttf");
 const LICENSE: &str = include_str!("../fonts/LICENSE-fonts.txt");
-const CONSOLE_FACE: &str = "Taskmon Console 1";
+const CONSOLE_FACE: &str = "Taskmon Console 2";
 // The number changes with the font (tools/make-font.py), so that a new one never takes the place of another.
 const SYMBOLS_FACE: &str = "Taskmon Symbols 1";
 const SYMBOLS_FILE: &str = "TaskmonSymbols-1.ttf";
@@ -245,7 +245,7 @@ fn told(done: &str, left: &[PathBuf]) -> String {
     let rest: String = left.iter().map(|p| format!("\nStill in use, delete it after signing out: {}", p.display())).collect();
     format!("{done}{rest}")
 }
-/// `taskmon --setup-terminal`: once, asked for by the user, and never from the panel.
+/// `dotop --setup-terminal`: once, asked for by the user, and never from the panel.
 pub fn prepare() -> Result<String, String> {
     match terminal() {
         None => return Err("Windows Terminal is not installed. Nothing has been changed.".into()),
@@ -278,9 +278,9 @@ pub fn prepare() -> Result<String, String> {
     let half = setup.profile.with_extension("tmp");
     std::fs::write(&half, profile(exe)).and_then(|()| std::fs::rename(&half, &setup.profile)).map_err(failed("Could not write the profile"))?;
     let left = forget(&setup, &OLD);
-    Ok(told(&format!("Ready. Open Windows Terminal and choose \"{PROFILE}\" in the menu of its tabs.\nTo undo it: taskmon --remove-terminal"), &left))
+    Ok(told(&format!("Ready. Open Windows Terminal and choose \"{PROFILE}\" in the menu of its tabs.\nTo undo it: dotop --remove-terminal"), &left))
 }
-/// `taskmon --remove-terminal`: leaves nothing of this version or the ones before.
+/// `dotop --remove-terminal`: leaves nothing of this version or the ones before.
 pub fn remove() -> Result<String, String> {
     closed()?;
     let setup = Setup::new().ok_or("The folder of the user was not found.")?;
@@ -299,8 +299,8 @@ mod tests {
         assert!(has_name(CONSOLE, CONSOLE_FACE) && has_name(SYMBOLS, SYMBOLS_FACE) && !has_name(SYMBOLS, "Cascadia") && CONSOLE_FACE.len() < 32);
         assert!(SYMBOLS_FILE.contains(SYMBOLS_FACE.rsplit(' ').next().unwrap()));
         assert_eq!((version("Microsoft.WindowsTerminal_1.25.3551.0_x64__8wekyb3d8bbwe"), version("x"), version("a_1")), (Some((1, 25)), None, None));
-        let text = profile(r#"C:\a "b"\taskmon.exe"#);
-        assert!(text.contains(r#""commandline":"\"C:\\a \"b\"\\taskmon.exe\" --symbols""#) && text.contains(r#""face":"Cascadia Mono, Taskmon Symbols 1""#), "{text}");
+        let text = profile(r#"C:\a "b"\dotop.exe"#);
+        assert!(text.contains(r#""commandline":"\"C:\\a \"b\"\\dotop.exe\" --symbols""#) && text.contains(r#""face":"Cascadia Mono, Taskmon Symbols 1""#), "{text}");
     }
     #[test] fn the_drawings_for_the_memory_of_the_window_fit() {
         let data = crate::tui::DRAWINGS.strip_prefix("\x1bP1;0;2;16;1;2;32;1{ @").and_then(|d| d.strip_suffix("\x1b\\")).unwrap();
@@ -311,7 +311,7 @@ mod tests {
     }
     #[test] fn windows_can_open_both_fonts() {
         for (i, font) in [CONSOLE, SYMBOLS].into_iter().enumerate() {
-            let file = std::env::temp_dir().join(format!("taskmon-test-{}-{i}.ttf", std::process::id()));
+            let file = std::env::temp_dir().join(format!("dotop-test-{}-{i}.ttf", std::process::id()));
             std::fs::write(&file, font).unwrap();
             let path = wide(&file);
             // SAFETY: null-terminated path; the load is only for this process and is undone.

@@ -1,5 +1,4 @@
 //! Made-up processes for the terminal demo and the website. Reads nothing from the computer.
-pub mod modules;
 use crate::model::{GpuSample, ProcessRow, Snapshot};
 
 const TOTAL_RAM: f64 = 32.0;
@@ -7,7 +6,7 @@ const NAMES: [&str; 12] = ["browser.exe", "editor.exe", "explorer.exe", "svchost
     "mail.exe", "terminal.exe", "System", "notes.exe", "backup.exe", "csrss.exe"];
 
 /// Irregular wave between 0 and 1, always the same for the same instant.
-fn wave(t: f64, k: f64) -> f64 { ((t * 0.9 + k).sin() * 0.5 + 0.5) * ((t * 0.37 + k * 2.0).cos() * 0.5 + 0.5) }
+pub fn wave(t: f64, k: f64) -> f64 { ((t * 0.9 + k).sin() * 0.5 + 0.5) * ((t * 0.37 + k * 2.0).cos() * 0.5 + 0.5) }
 
 /// Overall CPU and memory. `burst`, from 0 to 1, is the load of compiler.exe.
 pub fn global(t: f64, burst: f64) -> (f64, Option<(u64, u64)>) {
@@ -35,4 +34,10 @@ pub fn gpu(t: f64, burst: f64) -> GpuSample {
         (1016, 1.5 * wave(t, 6.0)), (9120, 34.0 * burst)].into_iter().map(|(pid, v)| (pid, round(v))).filter(|p| p.1 > 0.0).collect();
     let used = 2.1 + 0.5 * wave(t, 3.0) + 1.8 * burst;
     GpuSample { total: Some(processes.values().sum::<f64>().min(100.0)), memory: Some(((used * 1073741824.0) as u64, 8 << 30)), processes }
+}
+
+/// Use of each logical processor: a few work more, as in a real PC.
+pub fn cores(t: f64, burst: f64) -> Vec<Option<f64>> {
+    (0..14).map(|i| { let k = f64::from(i); let base = if i % 5 == 0 { 34.0 } else { 9.0 };
+        Some((base * wave(t * 0.7 + k * 1.7, k) + 4.0 + (80.0 - 3.0 * k) * burst).clamp(0.0, 100.0)) }).collect()
 }

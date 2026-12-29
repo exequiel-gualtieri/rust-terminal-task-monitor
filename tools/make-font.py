@@ -10,6 +10,8 @@
 - fonts/TaskmonSymbols.ttf, for Windows Terminal, which takes from it only what its own font lacks. It has no letters:
   everything in it is drawn here.
 
+- fonts/logo.txt, which character of the logo goes in each cell, and fonts/logo-terminal.txt, their drawings for Windows
+  Terminal. They use the places of the icons while the logo is on the screen.
 - fonts/terminal.txt, for Windows Terminal without installing anything: the program sends it to the window, which keeps it
   in memory (DECDLD, the downloadable characters of the VT220). It has room for 96 of 16x32 dots.
 
@@ -25,11 +27,12 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
 from PIL import Image, ImageDraw, ImageFont
 
-VERSION = 1  # also in src/font.rs
-CONSOLE, SYMBOLS = f"Taskmon Console {VERSION}", f"Taskmon Symbols {VERSION}"
+VERSION, CONSOLE_VERSION = 1, 2  # also in src/font.rs
+CONSOLE, SYMBOLS = f"Taskmon Console {CONSOLE_VERSION}", f"Taskmon Symbols {VERSION}"
 WIDTH, TOP, BOTTOM = 1200, 1900, -480  # of a cell
 LEFT, RIGHT, ARROW = 0xE0B6, 0xE0B4, 0xE0B0  # where terminals expect them, as some draw these by themselves
 FIRST_ICON = 0xE900
+FIRST_LOGO = 0xEA00  # only in the font of the classic console
 FIRST_DOTS = 0xEC00  # the 256 braille patterns, where no other font has them: src/tui.rs asks for them there
 
 
@@ -189,6 +192,51 @@ def drawings():
         yield FIRST_ICON + i, path.transform(scale, 0, 0, -scale, 40, 710 + 50 * scale)
 
 
+# The name of the program in round dots, 28 x 6 cells. Turned upside down it is the same. The bowls are 2 * PHI ** 2 cells
+# wide, the d and the p are PHI times as high, the t is the width of a bowl divided by PHI, and the gaps, by PHI ** 4. With
+# these, PHI + 2 / PHI ** 2 + PHI ** 2 = 5 and 2 * PHI ** 2 + 2 / PHI ** 2 = 6: every letter falls on whole cells, so
+# both o are made of the same characters.
+PHI = (1 + 5 ** 0.5) / 2
+COLUMNS, LINES, DOT = 28, 6, 0.22  # the radius of a dot, in widths of a cell
+
+
+def logo():
+    """Centers of the dots, in widths of a cell (a cell is 2 high), from the center of the logo."""
+    out, step, spread = PHI ** 2 - DOT, 0.56, 0.54  # the outer line of dots, the distance to the inner one, and along it
+    points = []
+    def along(a, b):
+        n = round((b - a) / spread)
+        return [a + (b - a) * k / n for k in range(n + 1)]
+    def bowl(x, keep=lambda x: True):
+        for r, n in ((out, 26), (out - step, 20)):
+            for k in range(n):
+                dx = r * math.cos(2 * math.pi * k / n)
+                if keep(dx):
+                    points.append((x + dx, r * math.sin(2 * math.pi * k / n)))
+    top = 2 * PHI ** 3 - out - 2 * DOT  # of the d, over the center
+    middle = out + 2 * (PHI - 1) * PHI  # of the t
+    for side in (1, -1):
+        bowl(5 * side)
+        bowl(-11 * side, lambda dx: dx * side < out - step - 2 * DOT)
+        points += [(side * (x - 11), side * y) for x in (out, out - step) for y in along(-top, out)]
+        points += [(side * step / 2, y) for y in along(-middle, middle)]
+        points += [(-side * (step / 2 + (PHI - DOT - step / 2) * k / 2), -side * y) for y in (out, out - step) for k in (1, 2)]
+    return points
+
+
+def logo_cells():
+    """The cells of the logo that differ, each one with the dots that touch it, and which one goes in each place."""
+    dots, cells, places = logo(), {}, []
+    for line in range(LINES):
+        for column in range(COLUMNS):
+            x0, y0 = column - COLUMNS / 2, line * 2 - LINES
+            near = sorted((round(x - x0, 6) + 0.0, round(y - y0, 6) + 0.0) for x, y in dots
+                          if math.hypot(x - min(max(x, x0), x0 + 1), y - min(max(y, y0), y0 + 2)) < DOT - 0.02)
+            places.append(cells.setdefault(tuple(near), len(cells) - 1) if near else None)
+            cells.setdefault((), -1)
+    return [cell for cell in cells if cell], places
+
+
 def outline(path):
     pen = TTGlyphPen(None)
     path = pathops.Path(path)
@@ -204,7 +252,10 @@ OFL = "SIL Open Font License, Version 1.1: https://scripts.sil.org/OFL"
 def console(source, target):
     font = TTFont(source, recalcTimestamp=False)
     glyf, hmtx, order, cmap = font["glyf"], font["hmtx"], font.getGlyphOrder(), font.getBestCmap()
-    for code, path in drawings():
+    high = (TOP - BOTTOM) / 2
+    # Whole dots, also those that two cells share: each cell shows its part, without a seam.
+    parts = [(FIRST_LOGO + i, add(*(oval(x * WIDTH, TOP - y * high, DOT * WIDTH) for x, y in cell))) for i, cell in enumerate(logo_cells()[0])]
+    for code, path in [*drawings(), *parts]:
         name = cmap.get(code) or f"uni{code:04X}"
         if code not in cmap:
             order.append(name)
@@ -222,10 +273,10 @@ def console(source, target):
     names = font["name"]
     names.names = []
     for number, text in {0: "Copyright (c) 2019 - Present, Microsoft Corporation, with Reserved Font Name Cascadia Code. " + OWN + " (dots, labels, corners and icons).",
-                         1: CONSOLE, 2: "Regular", 3: CONSOLE, 4: CONSOLE, 5: f"Version {VERSION}.000; letters of Cascadia Mono 2407.024",
+                         1: CONSOLE, 2: "Regular", 3: CONSOLE, 4: CONSOLE, 5: f"Version {CONSOLE_VERSION}.000; letters of Cascadia Mono 2407.024",
                          6: CONSOLE.replace(" ", ""), 10: "Letters of Cascadia Mono, by Microsoft. The rest, of Rust Terminal Task Monitor.", 13: OFL, 14: "https://scripts.sil.org/OFL"}.items():
         names.setName(text, number, 3, 1, 0x409)
-    font["head"].fontRevision = VERSION
+    font["head"].fontRevision = CONSOLE_VERSION
     font.save(target)
 
 
@@ -270,20 +321,51 @@ def memory(source, target):
         cells += [[r[:16] for r in rows], [r[16:] for r in rows]]
     cells.append(["".join(dot[y % 8] * 2) if y < 16 else "." * 16 for y in range(32)])  # the upper half, for the large numbers
     assert len(cells) <= 96
-    def sixels(cell):
-        cell = cell + ["." * 16] * 4  # six rows at a time
-        lines = ["".join(chr(63 + sum((cell[y + k][x] == "#") << k for k in range(6))) for x in range(16)).rstrip("?") for y in range(0, 36, 6)]
-        return "/".join(lines).rstrip("/")
     # Font 1, from its first character, erasing it, 16 dots wide, 80 columns, the whole cell, 32 dots high, 96 characters.
     with open(target, "w", encoding="ascii", newline="") as file:
         file.write("\x1bP1;0;2;16;1;2;32;1{ @" + ";".join(map(sixels, cells)) + "\x1b\\")
     return cells
 
 
+def logo_memory(target, drawings):
+    cells, places = logo_cells()
+    assert len(cells) <= 2 * len(ICONS)  # it takes their places
+    # A point of the window is on when its center is inside a dot.
+    rows = [["".join("#" if any(math.hypot((x + 0.5) / 16 - u, (y + 0.5) / 16 - v) < DOT + 1e-4 for u, v in cell) else "." for x in range(16)) for y in range(32)] for cell in cells]
+    whole = ["".join(rows[n][y] if n is not None else "." * 16 for n in places[line * COLUMNS:(line + 1) * COLUMNS]) for line in range(LINES) for y in range(32)]
+    assert whole == [row[::-1] for row in whole[::-1]], "it has to read the same upside down"
+    with open(target, "w", encoding="ascii", newline="") as file:
+        file.write("\n".join("".join("." if n is None else chr(0x30 + n) for n in places[i:i + COLUMNS]) for i in range(0, len(places), COLUMNS)))
+    with open(drawings, "w", encoding="ascii", newline="") as file:  # the others stay
+        file.write("\x1bP1;24;1;16;1;2;32;1{ @" + ";".join(map(sixels, rows)) + "\x1b\\")
+    return len(cells)
+
+
+def logo_svg(target, back=""):
+    """For the website and the README: the d and the p, both o and the t, each one in its color."""
+    pad = 40 if back else 0
+    groups = {"dp": [], "o": [], "t": []}
+    for x, y in logo():
+        groups["t" if abs(x) < PHI else "o" if abs(x) < 8 else "dp"].append(f"M{(x - DOT) * 20:.1f} {y * 20:.1f}a{DOT * 20:.1f} {DOT * 20:.1f} 0 1 0 {DOT * 40:.1f} 0a{DOT * 20:.1f} {DOT * 20:.1f} 0 1 0 {-DOT * 40:.1f} 0z")
+    colors = {"dp": "#ffffff", "o": "#a9b8ff", "t": "#ffd84a"}
+    with open(target, "w", encoding="utf8", newline="") as file:
+        file.write(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{-COLUMNS * 10 - pad} {-LINES * 20 - pad} {COLUMNS * 20 + 2 * pad} {LINES * 40 + 2 * pad}"><title>dotop</title>{back}'
+                   + "".join(f'<path fill="{colors[k]}" d="{"".join(d)}"/>' for k, d in groups.items()) + "</svg>\n")
+
+
+def sixels(cell):
+    cell = cell + ["." * 16] * 4  # six rows at a time
+    lines = ["".join(chr(63 + sum((cell[y + k][x] == "#") << k for k in range(6))) for x in range(16)).rstrip("?") for y in range(0, 36, 6)]
+    return "/".join(lines).rstrip("/")
+
+
 if __name__ == "__main__":
     console(sys.argv[1], "fonts/TaskmonConsole.ttf")
     symbols("fonts/TaskmonSymbols.ttf")
     memory("fonts/TaskmonSymbols.ttf", "fonts/terminal.txt")
+    print(logo_memory("fonts/logo.txt", "fonts/logo-terminal.txt"), "characters for the logo")
+    logo_svg("web/public/logo.svg")
+    logo_svg("docs/logo.svg", f'<rect x="{-COLUMNS * 10 - 40}" y="{-LINES * 20 - 40}" width="{COLUMNS * 20 + 80}" height="{LINES * 40 + 80}" rx="32" fill="#1a35c4"/>')
     print(f"dots from U+{FIRST_DOTS:04X}")
     for i, name in enumerate(ICONS):
         print(f"U+{FIRST_ICON + i:04X} {name}")

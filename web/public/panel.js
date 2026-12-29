@@ -120,7 +120,7 @@ class Panel {
 
 const say = text => { document.getElementById("aviso").textContent = text; };
 
-function setUp(main, lenses) {
+function setUp(main, lenses, battery) {
   const box = document.getElementById("panel"), pauseButton = document.getElementById("pausa");
   const canvas = main.screen.canvas;
   const fit = () => {
@@ -140,7 +140,17 @@ function setUp(main, lenses) {
   new ResizeObserver(() => { if (box.clientWidth !== last) { last = box.clientWidth; fit(); } }).observe(box);
   for (const lens of lenses) { lens.fit(56, 18, lens.screen.canvas.clientWidth); wasm.demo_preset(lens.demo, 1); lens.render(); }
 
-  const all = [main, ...lenses];
+  // The module has its own panel, only to look at.
+  const around = battery.screen.canvas.parentElement;
+  const fitBattery = () => {
+    const style = getComputedStyle(around), width = around.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    battery.fit(Math.max(56, Math.min(120, Math.floor(width / 9))), width < 640 ? 44 : 34, width);
+  };
+  fitBattery(); wasm.demo_preset(battery.demo, 0); wasm.demo_battery(battery.demo); battery.render();
+  let lastAround = around.clientWidth;
+  new ResizeObserver(() => { if (around.clientWidth !== lastAround) { lastAround = around.clientWidth; fitBattery(); } }).observe(around);
+
+  const all = [main, ...lenses, battery];
   const seen = new IntersectionObserver(entries => { for (const e of entries) all.find(p => p.screen.canvas === e.target).visible = e.isIntersecting; });
   all.forEach(p => seen.observe(p.screen.canvas));
 
@@ -152,7 +162,7 @@ function setUp(main, lenses) {
   const names = {
     c: t("Sorted by CPU", "Orden por CPU"), m: t("Sorted by RAM", "Orden por RAM"), n: t("Sorted by name", "Orden por nombre"), p: t("Sorted by PID", "Orden por PID"),
     g: t("Sorted by GPU", "Orden por GPU"),
-    1: t("Battery details opened or closed", "Detalles de la batería abiertos o cerrados"),
+    i: t("Processor cores opened or closed", "Núcleos del procesador abiertos o cerrados"),
     f: t("Type a name or a PID", "Escribe un nombre o un PID"),
     v: t("Simple or full view", "Vista simple o completa"), s: t("Settings opened or closed", "Ajustes abiertos o cerrados"),
     "+": t("Less time, more detail", "Menos tiempo, más detalle"), "-": t("More time visible", "Más tiempo visible"),
@@ -216,6 +226,10 @@ function setUp(main, lenses) {
   requestAnimationFrame(loop);
 }
 
+const logo = document.getElementById("logo");
+let turns = 0;
+logo.addEventListener("click", () => { logo.firstElementChild.style.rotate = `${++turns * 180}deg`; });
+
 const copy = document.getElementById("copiar");
 if (navigator.clipboard) {
   copy.hidden = false;
@@ -235,12 +249,13 @@ try {
   wasm = (await WebAssembly.instantiate(bytes, {})).instance.exports;
   const crop = { x: 13, y: 2, w: 12, h: 4 };
   setUp(new Panel(document.getElementById("pantalla"), 0),
-    [...document.querySelectorAll("[data-lens]")].map(c => new Panel(c, Number(c.dataset.lens), crop)));
+    [...document.querySelectorAll("[data-lens]")].map(c => new Panel(c, Number(c.dataset.lens), crop)), new Panel(document.getElementById("bateria"), 0));
 } catch (error) {
   console.error(error);
   const image = new Image(990, 540);
   image.src = "/demo.png";
   image.alt = t("The panel: CPU, GPU and RAM graphs above a process list with colored bars", "El panel: gráficas de CPU, GPU y RAM sobre una lista de procesos con barras de color");
   document.getElementById("pantalla").replaceWith(image);
+  document.getElementById("bateria").parentElement.hidden = true;
   document.getElementById("panel-ayuda").textContent = t("Your browser could not open the interactive demo. This is a picture of the panel with made-up processes.", "Tu navegador no ha podido abrir la demo interactiva. Esta es una imagen del panel con procesos inventados.");
 }

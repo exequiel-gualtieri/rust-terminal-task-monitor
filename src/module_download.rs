@@ -4,7 +4,7 @@ use crate::module_api::valid_id;
 use crate::module_catalog::MAX_BYTES as MAX_CARD_BYTES;
 use std::{ffi::c_void, fs::{self, OpenOptions}, io::{self, Read, Write}, os::windows::{ffi::OsStrExt, fs::{MetadataExt, OpenOptionsExt}}, path::{Path, PathBuf}, ptr::{null, null_mut}, sync::atomic::{AtomicU64, Ordering}};
 pub const MAX_MODULE_BYTES: u64 = 8 * 1024 * 1024;
-const AGENT: &str = concat!("Taskmon/", env!("CARGO_PKG_VERSION"));
+const AGENT: &str = concat!("dotop/", env!("CARGO_PKG_VERSION"));
 const BASE: &str = "https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules/releases/download/";
 const ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const WINHTTP_FLAG_SECURE: u32 = 0x00800000;
@@ -213,7 +213,7 @@ pub fn install_fixture(bytes:&[u8],dest:&Path,expected_sha256:&str,progress:impl
 mod tests {
     use super::*;
     const ABC:&str="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    fn fixture()->PathBuf { let dir=std::env::temp_dir().join(format!("taskmon-downloader-test-{}-{}",std::process::id(),TEMP_ID.fetch_add(1,Ordering::Relaxed))); fs::create_dir(&dir).unwrap(); dir }
+    fn fixture()->PathBuf { let dir=std::env::temp_dir().join(format!("dotop-downloader-test-{}-{}",std::process::id(),TEMP_ID.fetch_add(1,Ordering::Relaxed))); fs::create_dir(&dir).unwrap(); dir }
     #[test] fn fixture_success_and_progress(){ let d=fixture();let p=d.join("mod.exe"); let mut progress=Vec::new(); install_fixture(b"abc",&p,ABC,|a,b|progress.push((a,b))).unwrap(); assert_eq!(sha256_file(&p).unwrap(),ABC); assert_eq!(progress,vec![(0,Some(3)),(3,Some(3))]); fs::remove_file(p).unwrap();fs::remove_dir(d).unwrap(); }
     #[test] fn bad_hash_no_install(){let d=fixture();let p=d.join("mod.exe");assert!(install_fixture(b"xyz",&p,ABC,|_,_|{}).is_err());assert!(fs::read_dir(&d).unwrap().next().is_none());fs::remove_dir(d).unwrap();}
     #[test] fn refuses_existing_and_oversize(){let d=fixture();let p=d.join("mod.exe");fs::write(&p,b"keep").unwrap();assert!(install_fixture(b"abc",&p,ABC,|_,_|{}).is_err());assert_eq!(fs::read(&p).unwrap(),b"keep");fs::remove_file(&p).unwrap();assert!(install_reader(&b"abc"[..],&p,ABC,Some(MAX_MODULE_BYTES+1),|_,_|{}).is_err());assert!(fs::read_dir(&d).unwrap().next().is_none());fs::remove_dir(d).unwrap();}

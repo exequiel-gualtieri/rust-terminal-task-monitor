@@ -1,6 +1,6 @@
 [package]
 name = "rust-terminal-task-monitor"
-version = "0.9.0"
+version = "0.9.1"
 edition = "2021"
 rust-version = "1.82"
 description = "Animated process monitor for the Windows terminal, with braille, block and ASCII graphs"
@@ -9,11 +9,11 @@ repository = "https://github.com/exequiel-gualtieri/rust-terminal-task-monitor"
 readme = "README.md"
 keywords = ["windows", "terminal", "ascii", "monitor", "process"]
 categories = ["command-line-utilities"]
-default-run = "taskmon"
+default-run = "dotop"
 publish = false
 
 [[bin]]
-name = "taskmon"
+name = "dotop"
 path = "src/main.rs"
 
 [dependencies]

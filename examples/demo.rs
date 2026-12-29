@@ -42,9 +42,10 @@ fn main() -> std::io::Result<()> {
     let (mut app, mut canvas, mut text) = (App::new(settings::Settings::default(), true), Canvas::new(WIDTH, HEIGHT), String::new());
     // The images show the panel with the program's font, which another terminal may not have.
     if file.is_some() { app.set_look(tui::Look::Own, false); }
+    app.enable_cpu_detail();
     // Second of the tour, key and repetitions.
     let mut script = vec![(5.0, Input::Down, 3), (7.0, Input::Char('g'), 1), (8.4, Input::Char('m'), 1), (9.4, Input::Wheel(2), 1), (10.2, Input::Home, 1),
-        (10.8, Input::Char('c'), 1),
+        (10.8, Input::Char('c'), 1), (11.6, Input::Char('i'), 1), (14.6, Input::Char('i'), 1),
         (15.4, Input::Char('s'), 1), (15.9, Input::Down, 1), (16.4, Input::Right, 1), (17.3, Input::Right, 1), (18.2, Input::Right, 1), (19.1, Input::Right, 1), (20.0, Input::Right, 1), (20.6, Input::Char('s'), 1)];
     let start = Instant::now();
     for frame in 0..(WARM_UP + LENGTH) * FPS {
@@ -53,10 +54,13 @@ fn main() -> std::io::Result<()> {
         let (cpu, memory) = global(t, burst(t));
         if frame % FPS == 0 {
             app.ingest(snapshot(t, burst(t), frame / FPS + 1), now);
-            app.set_modules(simulation::modules::views(t, burst(t), frame / FPS + 1, false, [true; 4]), now);
         }
         if frame % (FPS / 2) == 0 { app.ingest_gpu(Some(gpu(t, burst(t))), now); }
-        if frame % 8 == 0 { app.sample(Some(cpu), memory, now); }
+        if frame % 8 == 0 {
+            app.sample(Some(cpu), memory, now);
+            app.ingest_cpu_detail(tui::CpuDetailView { name: "Demo processor".into(), logical: 14, physical: Some(12), sockets: Some(1), base_mhz: Some(1300), current_mhz: Some((1900.0 + 2300.0 * burst(t).max(0.15 * simulation::wave(t, 1.0))) as u32), uptime_secs: 93_784 + t as u64,
+                usages: simulation::cores(t, burst(t)), threads: Some(2894), handles: Some(121_508), l1_kb: Some(1128), l2_kb: Some(9216), l3_kb: Some(12_288) }, now);
+        }
         while script.first().is_some_and(|s| t - WARM_UP as f64 >= s.0) {
             let (_, input, times) = script.remove(0);
             for _ in 0..times { app.handle(input, now); }

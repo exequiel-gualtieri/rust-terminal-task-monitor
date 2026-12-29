@@ -1,8 +1,8 @@
-//! Template of a module: a separate program that prints lines, and taskmon draws them.
+//! Template of a module: a separate program that prints lines, and dotop draws them.
 //! It uses every hook. The format is explained in docs/modules.md.
 //!
 //! To try it, copy the program to a folder as `taskmon-module-hello.exe` and run
-//! `taskmon --local-modules FOLDER`.
+//! `dotop --local-modules FOLDER`.
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ fn main() -> io::Result<()> {
     match (args.first().map(String::as_str), args.get(1).map(String::as_str)) {
         // An action is a separate run: it does one thing, says how it went and ends.
         (Some("do"), Some("greet")) => return writeln!(out, "note {}", tr("Hello from the module", "Hola desde el módulo")),
-        // Turned off or removed: the place to undo what outlives taskmon. Only called because of `undo` below.
+        // Turned off or removed: the place to undo what outlives dotop. Only called because of `undo` below.
         (Some("off"), _) => return writeln!(out, "note {}", tr("Everything undone", "Todo deshecho")),
         (Some("do"), _) => std::process::exit(2),
         _ => {}
@@ -43,7 +43,7 @@ fn main() -> io::Result<()> {
     writeln!(out, "cell {host} {}|1", tr("it is me", "soy yo"))?;
     writeln!(out, "show")?;
     out.flush()?;
-    // taskmon closes the input to say goodbye. This is the place to undo anything the module did.
+    // dotop closes the input to say goodbye. This is the place to undo anything the module did.
     std::thread::spawn(|| { let _ = io::copy(&mut io::stdin(), &mut io::sink()); std::process::exit(0); });
     let start = Instant::now();
     loop {

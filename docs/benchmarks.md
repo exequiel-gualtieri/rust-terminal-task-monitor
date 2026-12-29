@@ -1,5 +1,7 @@
 # Benchmarks
 
+Up to version 0.9.0, dotop was called Taskmon, and these measurements use that name.
+
 ## Desktop comparison before 0.7.0
 
 On December 27, 2026, we measured versions 0.1.0 through 0.6.0 and a local development build before 0.7.0. Both local rows use the same executable from a working tree based on `d8d302f` (SHA256 `004023df219fdd00abad889e0ed6b39d0697f3ad5bb8f7167a019ad534fb0347`). The 0.7.0 release executable was not measured in this series.

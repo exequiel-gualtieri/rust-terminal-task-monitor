@@ -207,7 +207,7 @@ impl Slot {
         self.running = None; // the previous one ends before the new one starts
         if self.included() {
             self.status = Status::Failed;
-            self.note = say(context, "Now part of taskmon: remove it", "Ya viene en taskmon: quítalo");
+            self.note = say(context, "Now part of dotop: remove it", "Ya viene en dotop: quítalo");
             return;
         }
         self.running = self.launch(&["run"], context);
@@ -294,7 +294,7 @@ pub struct Host {
     paused: bool,
     /// Words given to every module: language of the panel and process that shows it.
     context: [String; 6],
-    /// What taskmon.ini says of the installed modules that a local one hides in this run.
+    /// What dotop.ini says of the installed modules that a local one hides in this run.
     hidden: Extras,
     pub listing: Listing,
     listing_job: Option<Arc<Mutex<Option<Result<Found, String>>>>>,
@@ -475,7 +475,7 @@ mod tests {
         slot.local = true; assert!(!slot.included());
     }
     #[test] fn trying_local_modules_does_not_forget_the_installed_ones() {
-        let folder = std::env::temp_dir().join(format!("taskmon-local-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("dotop-local-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("taskmon-module-disk.exe"), b"not a program").unwrap();
         let extras = Extras { on: vec!["disk".into()], options: [(("disk".into(), "unit".into()), "bits".into())].into(), ..Extras::default() };
@@ -503,7 +503,7 @@ mod tests {
     }
     #[test] fn only_module_names_are_taken_from_a_folder() {
         assert_eq!((id_of("disk.catalog"), id_of("taskmon-module-my-font.exe"), local_id("taskmon-module-a.exe")), (Some("disk"), Some("my-font"), Some("a")));
-        for bad in ["taskmon.exe", "disk.new", "Disk.catalog", "taskmon-module-.exe", "taskmon-module-A.exe"] { assert!(id_of(bad).is_none()); }
+        for bad in ["dotop.exe", "disk.new", "Disk.catalog", "taskmon-module-.exe", "taskmon-module-A.exe"] { assert!(id_of(bad).is_none()); }
         assert!(local_id("disk.catalog").is_none());
     }
 }

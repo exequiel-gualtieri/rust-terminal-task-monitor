@@ -4,13 +4,13 @@ param([int]$Seconds = 30)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 # Uses ejecutable\ if it exists, otherwise the latest build.
-$folder = 'ejecutable', 'target\release' | ForEach-Object { Join-Path $root $_ } | Where-Object { Test-Path (Join-Path $_ 'taskmon.exe') } | Select-Object -First 1
-if (-not $folder) { throw 'taskmon.exe not found. Build it first: cargo build --release' }
-$panel = Join-Path $folder 'taskmon.exe'
+$folder = 'ejecutable', 'target\release' | ForEach-Object { Join-Path $root $_ } | Where-Object { Test-Path (Join-Path $_ 'dotop.exe') } | Select-Object -First 1
+if (-not $folder) { throw 'dotop.exe not found. Build it first: cargo build --release' }
+$panel = Join-Path $folder 'dotop.exe'
 $window = Join-Path $folder 'taskmon-gui.exe'
 $report = Join-Path $folder 'measurement.txt'
 $processors = [Environment]::ProcessorCount
-$names = @('Taskmgr.exe', 'taskmon.exe', 'taskmon-gui.exe', 'conhost.exe', 'WindowsTerminal.exe', 'OpenConsole.exe')
+$names = @('Taskmgr.exe', 'dotop.exe', 'taskmon-gui.exe', 'conhost.exe', 'WindowsTerminal.exe', 'OpenConsole.exe')
 
 function Get-Processes {
     $filter = ($names | ForEach-Object { "Name='$_'" }) -join ' OR '
@@ -65,7 +65,7 @@ try {
     Start-Sleep -Seconds 6
     $current = Get-Processes
     $tm = @($current | Where-Object { $_.Name -eq 'Taskmgr.exe' } | ForEach-Object { $_.ProcessId })
-    $app = @($current | Where-Object { $_.Name -eq 'taskmon.exe' -and $_.ProcessId -notin $startIds } | ForEach-Object { $_.ProcessId })
+    $app = @($current | Where-Object { $_.Name -eq 'dotop.exe' -and $_.ProcessId -notin $startIds } | ForEach-Object { $_.ProcessId })
     $opened += $app
     if ($app.Count -eq 0) { throw 'The panel did not start.' }
     $groups = [ordered]@{}
@@ -86,9 +86,9 @@ try {
         Start-Process wt.exe -ArgumentList ('"{0}"' -f $panel)
         Start-Sleep -Seconds 7
         $ids = @($previous | ForEach-Object { $_.ProcessId })
-        $new = @(Get-Processes | Where-Object { $_.ProcessId -notin $ids -and $_.Name -in 'taskmon.exe', 'WindowsTerminal.exe', 'OpenConsole.exe' })
+        $new = @(Get-Processes | Where-Object { $_.ProcessId -notin $ids -and $_.Name -in 'dotop.exe', 'WindowsTerminal.exe', 'OpenConsole.exe' })
         $opened = @($new | ForEach-Object { $_.ProcessId })
-        if ($new | Where-Object { $_.Name -eq 'taskmon.exe' }) {
+        if ($new | Where-Object { $_.Name -eq 'dotop.exe' }) {
             $groups = [ordered]@{ 'Panel + Windows Terminal' = $opened }
             if ($tm.Count) { $groups['Windows Task Manager (2)'] = $tm }
             $rows += Measure-Groups $groups

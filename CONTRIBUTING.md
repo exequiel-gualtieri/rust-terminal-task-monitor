@@ -16,5 +16,5 @@ Clone with `git clone --recurse-submodules`; the tests need the modules catalog.
 **Principles**
 - Read-only. No features that end or change processes.
 - No dependencies and no telemetry.
-- No network, except to download an optional module when the user asks. Besides those modules, `taskmon.ini` is the only file it writes.
+- No network, except to download an optional module when the user asks. Besides those modules, `dotop.ini` is the only file it writes.
 - Motion must represent real data.

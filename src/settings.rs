@@ -1,4 +1,4 @@
-//! Settings: values, steps and the text of taskmon.ini. No system calls.
+//! Settings: values, steps and the text of dotop.ini. No system calls.
 use crate::module_api::{valid_id, valid_value};
 use std::collections::BTreeMap;
 
@@ -77,7 +77,7 @@ impl Settings {
         }
         s
     }
-    /// Contents of taskmon.ini, with what it keeps for the modules.
+    /// Contents of dotop.ini, with what it keeps for the modules.
     pub fn text(&self, extras: &Extras) -> String {
         let mut lines = vec![
             "# Rust Terminal Task Monitor settings. Press S in the program to change them there.".to_string(),
@@ -130,7 +130,7 @@ impl Settings {
     }
 }
 
-/// What taskmon.ini keeps for the modules, whichever they are.
+/// What dotop.ini keeps for the modules, whichever they are.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extras {
     /// Modules that are on.
@@ -154,7 +154,7 @@ impl Extras {
         Self { on: modules(text), options, theme }
     }
 }
-/// Modules that are on in taskmon.ini, whichever they are.
+/// Modules that are on in dotop.ini, whichever they are.
 fn modules(text: &str) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {

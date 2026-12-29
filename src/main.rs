@@ -47,7 +47,7 @@ fn run()->Result<(),String>{
             "--ascii"=>{options.drawing=Drawing::Ascii;given.push(Item::Drawing);},
             "--smooth"=>{options.smooth=true;given.push(Item::Smooth);},
             "--lang"=>{options.lang=match args.next().as_deref(){Some("en")=>Lang::En,Some("es")=>Lang::Es,_=>return Err("--lang: use en or es".into())};given.push(Item::Lang);},
-            "--help"|"-h"=>{println!("taskmon [--ascii] [--lang en|es] [--smooth] [--plain | --once | --samples 1..300] [--interval-ms 500..5000] [--local-modules FOLDER]\ntaskmon --setup-terminal | --remove-terminal\nNo arguments: animated panel. Q, Esc or Ctrl+C to quit.\n--ascii: draw with ASCII characters only.\n--smooth: always 30 frames per second. Uses about twice the CPU.\n--lang: panel language. Change it in Settings (S).\n--local-modules: try unsigned modules of your own. Only use a folder you trust.\n--plain: continuous text, no panel. Also used when the output is redirected.\n--setup-terminal: installs a small font of symbols for your user and a profile in Windows Terminal, for the icons.\n--remove-terminal: undoes it.\n\nPress S in the panel for the settings. They are saved in taskmon.ini, next to the program;\nthese options win over that file and are not saved.\n\nCopyright (C) 2026 Exequiel Gualtieri. License AGPL-3.0-only. No warranty.");return Ok(())},
+            "--help"|"-h"=>{println!("dotop [--ascii] [--lang en|es] [--smooth] [--plain | --once | --samples 1..300] [--interval-ms 500..5000] [--local-modules FOLDER]\ndotop --setup-terminal | --remove-terminal\nNo arguments: animated panel. Q, Esc or Ctrl+C to quit.\n--ascii: draw with ASCII characters only.\n--smooth: always 30 frames per second. Uses about twice the CPU.\n--lang: panel language. Change it in Settings (S).\n--local-modules: try unsigned modules of your own. Only use a folder you trust.\n--plain: continuous text, no panel. Also used when the output is redirected.\n--setup-terminal: installs a small font of symbols for your user and a profile in Windows Terminal, for the icons.\n--remove-terminal: undoes it.\n\nPress S in the panel for the settings. They are saved in dotop.ini, next to the program;\nthese options win over that file and are not saved.\n\nCopyright (C) 2026 Exequiel Gualtieri. License AGPL-3.0-only. No warranty.");return Ok(())},
             _=>return Err(format!("Unknown option: {}",model::clean_name(&a))),
         }
     }
@@ -137,14 +137,18 @@ fn run()->Result<(),String>{
 #[cfg(windows)]
 struct Live{interval:std::sync::atomic::AtomicU64,gpu:std::sync::atomic::AtomicBool,paused:std::sync::atomic::AtomicBool,mhz:std::sync::atomic::AtomicU64}
 
-/// taskmon.ini, next to the program. Apart from the modules the user downloads, it is the only file written.
+/// dotop.ini, next to the program. Apart from the modules the user downloads, it is the only file written.
 #[cfg(windows)]
 struct Store{path:Option<std::path::PathBuf>,settings:settings::Settings,extras:settings::Extras,pending:Option<std::time::Instant>,state:tui::Storage}
 #[cfg(windows)]
 impl Store{
     /// Reads the file, or creates it with the default values.
     fn open()->Self{
-        let path=std::env::current_exe().ok().map(|p|p.with_file_name("taskmon.ini"));
+        let path=std::env::current_exe().ok().map(|p|p.with_file_name("dotop.ini"));
+        // Until 0.9.0 the program was called taskmon: its settings are copied once, and that file is left as it was.
+        if let Some(new)=path.as_ref().filter(|p|!p.exists()){
+            if let Ok(old)=std::fs::read(new.with_file_name("taskmon.ini")){let _=std::fs::write(new,old);}
+        }
         let mut store=Self{path,settings:settings::Settings::default(),extras:settings::Extras::default(),pending:None,state:tui::Storage::Saved};
         match store.path.as_ref().map(std::fs::read){
             Some(Ok(bytes))=>{let text=String::from_utf8_lossy(&bytes);store.settings=settings::Settings::parse(&text);store.extras=settings::Extras::parse(&text);}

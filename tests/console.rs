@@ -172,7 +172,7 @@ fn wait_children(pid:u32,want:usize){
 }
 /// The example that `cargo test` has just built, next to the program.
 fn example() -> std::path::PathBuf {
-    std::env::var("TASKMON_EXAMPLE").map_or_else(|_| std::path::Path::new(env!("CARGO_BIN_EXE_taskmon")).with_file_name("examples").join("module.exe"), Into::into)
+    std::env::var("TASKMON_EXAMPLE").map_or_else(|_| std::path::Path::new(env!("CARGO_BIN_EXE_dotop")).with_file_name("examples").join("module.exe"), Into::into)
 }
 fn header(rows: &[String]) -> Option<(usize, &String)> { rows.iter().enumerate().find(|(_, r)| r.contains("PROCESS (") && r.contains("PID")) }
 fn column(row: &str, name: &str) -> usize { row[..row.find(name).unwrap()].chars().count() }
@@ -185,16 +185,20 @@ fn first_pid(rows: &[String]) -> Option<u32> {
 #[test]
 fn keys_mouse_resize_settings_and_ctrl_c() {
     // A copy in its own folder, so the settings of whoever runs the test are neither used nor changed.
-    let folder = std::env::temp_dir().join(format!("taskmon-test-{}", std::process::id()));
+    let folder = std::env::temp_dir().join(format!("dotop-test-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    let (exe, file) = (folder.join("taskmon.exe"), folder.join("taskmon.ini"));
-    std::fs::copy(std::env::var("TASKMON_EXE").unwrap_or_else(|_| env!("CARGO_BIN_EXE_taskmon").into()), &exe).unwrap();
+    let (exe, file) = (folder.join("dotop.exe"), folder.join("dotop.ini"));
+    std::fs::copy(std::env::var("TASKMON_EXE").unwrap_or_else(|_| env!("CARGO_BIN_EXE_dotop").into()), &exe).unwrap();
     let saved = |text: &str| std::fs::read_to_string(&file).is_ok_and(|s| s.contains(text));
 
+    // The settings of the versions called taskmon are kept, and their file stays.
+    let old = folder.join("taskmon.ini");
+    std::fs::write(&old, "units = bits\n").unwrap();
     let s = Session::start(&exe);
     s.resize(110, 32);
     s.wait("first sample", |r| header(r).is_some_and(|(_, h)| !h.contains("PROCESS (0)")));
 
+    assert!(saved("units = bits") && std::fs::read_to_string(&old).is_ok_and(|s| s == "units = bits\n"), "settings of taskmon");
     let used = s.font();
     s.key(0x4d, b'm'.into(), 0);
     s.wait("M sorts by RAM", |r| header(r).is_some_and(|(_, h)| h.contains("RAM MiB ▼")));
@@ -213,14 +217,14 @@ fn keys_mouse_resize_settings_and_ctrl_c() {
     // Search: letters that are shortcuts are text while typing, and Esc brings the whole list back.
     s.key(0x46, b'f'.into(), 0);
     s.wait("F opens the search", |r| r.last().is_some_and(|l| l.contains("Search:")));
-    for ch in b"tasqm" { s.key(u16::from(ch.to_ascii_uppercase()), u16::from(*ch), 0); }
+    for ch in b"doqt" { s.key(u16::from(ch.to_ascii_uppercase()), u16::from(*ch), 0); }
     s.wait("no matches", |r| r.iter().any(|l| l.contains("No process matches")));
     for _ in 0..2 { s.key(0x08, 8, 0); }
-    for ch in b"kmon" { s.key(u16::from(ch.to_ascii_uppercase()), u16::from(*ch), 0); }
+    for ch in b"top" { s.key(u16::from(ch.to_ascii_uppercase()), u16::from(*ch), 0); }
     s.wait("only the matches", |r| header(r).is_some_and(|(y, h)| !h.contains("(0/") && h.contains('/')
-        && r[y + 1].contains("taskmon") && r[y + 1..r.len() - 1].iter().all(|l| l.trim().is_empty() || l.contains("taskmon"))));
+        && r[y + 1].contains("dotop") && r[y + 1..r.len() - 1].iter().all(|l| l.trim().is_empty() || l.contains("dotop"))));
     s.key(0x0d, 13, 0);
-    s.wait("Enter keeps the search", |r| r.last().is_some_and(|l| l.contains("F taskmon") && l.contains("whole list")));
+    s.wait("Enter keeps the search", |r| r.last().is_some_and(|l| l.contains("F dotop") && l.contains("whole list")));
     s.key(0x1b, 0x1b, 0);
     s.wait("Esc shows the whole list", |r| header(r).is_some_and(|(_, h)| !h.contains('/')));
 

@@ -15,7 +15,7 @@ windows.rs ──> model.rs ──> tui.rs ──> console.rs ──> terminal
 | `src/module_download.rs` | Download and checks of a module |
 | `src/module_host.rs` | Starts, reads and stops the modules |
 | `src/model.rs` | Turns accumulated times into percentages. No system calls |
-| `src/settings.rs` | Settings: values, steps and the text of `taskmon.ini`. No system calls |
+| `src/settings.rs` | Settings: values, steps and the text of `dotop.ini`. No system calls |
 | `src/tui.rs` | Panel state, animation and drawing. Produces ANSI text and never calls Windows |
 | `src/console.rs` | Console mode, size, keyboard, mouse and output. Restores everything on exit |
 | `src/main.rs` | Options, sampling thread and frame loop |
@@ -38,7 +38,7 @@ Another thread reads two Windows performance counters twice per second, about 2 
 It has its own thread because opening the counters can take a third of a second. Its graph runs about 0.7 s behind, so it also interpolates between two real readings. If the counters do not exist, the panel leaves the GPU out.
 
 ## Modules
-The module knows taskmon; taskmon does not know any module. No name of a module appears in the program: it offers hooks (values, large graphs, a sortable column, facts on the existing graphs, icons, themes, settings and actions) and draws whatever arrives. [modules.md](modules.md) describes them.
+The module knows dotop; dotop does not know any module. No name of a module appears in the program: it offers hooks (values, large graphs, a sortable column, facts on the existing graphs, icons, themes, settings and actions) and draws whatever arrives. [modules.md](modules.md) describes them.
 
 Each module is a separate program that prints lines. The panel starts it without a window and without the user's environment variables, and stops it when it is turned off, paused or on exit. A line that is too long or breaks the format stops that module and no other.
 
@@ -60,7 +60,7 @@ Each frame is compared with the previous one and only the cells that changed are
 That is why, at rest, graphs and list go in different frames: of every three, two carry graphs and one the list. There are 15 per second. For 1.5 seconds after a key, click or wheel step, and always with `--smooth`, whole frames are sent 30 times per second. The settings drawer and the CPU view cross both areas, so they also use whole frames. `--whole-frames` turns the split off, only to compare costs.
 
 ## Settings
-`main.rs` reads `taskmon.ini` when the panel opens, or creates it with the defaults. Unknown or invalid values keep their default. A change is written one second later, or on exit, so going through several values writes once. Command line options change the running settings but only what you change in the panel reaches the file. A file that exists but cannot be read is never overwritten. Text mode does not use the file.
+`main.rs` reads `dotop.ini` when the panel opens, or creates it with the defaults. Unknown or invalid values keep their default. A change is written one second later, or on exit, so going through several values writes once. Command line options change the running settings but only what you change in the panel reaches the file. A file that exists but cannot be read is never overwritten. Text mode does not use the file.
 
 Hiding the GPU also stops reading it and closes its counters.
 

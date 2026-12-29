@@ -116,7 +116,7 @@ pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && id.as_bytes()[0].is_ascii_lowercase() && !id.ends_with('-')
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
-/// Value of a setting: it travels in taskmon.ini and in the arguments of the module.
+/// Value of a setting: it travels in dotop.ini and in the arguments of the module.
 pub fn valid_value(text: &str) -> bool { !text.is_empty() && text.len() <= 24 && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) }
 /// Up to `max` characters that take one cell each and cannot control the terminal.
 pub fn clean(text: &str, max: usize) -> String {

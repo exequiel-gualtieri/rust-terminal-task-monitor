@@ -15,6 +15,7 @@ mod settings;
 #[allow(dead_code)]
 #[path = "../../src/tui.rs"]
 mod tui;
+mod battery;
 use std::time::{Duration, Instant};
 use settings::{Colors, Drawing, Lang, Settings};
 use module_api::{Listing, Request};
@@ -23,7 +24,7 @@ use tui::{App, Canvas, Input, Look};
 const WARM_UP: f64 = 30.0;
 const BURST: f64 = 11.0;
 
-pub struct Demo { app: App, canvas: Canvas, text: String, origin: Instant, time: f64, next_graph: f64, next_rows: f64, next_gpu: f64, sequence: u64, samples: u64, burst_at: f64, modules: [bool; 4], es: bool }
+pub struct Demo { app: App, canvas: Canvas, text: String, origin: Instant, time: f64, next_graph: f64, next_rows: f64, next_gpu: f64, sequence: u64, samples: u64, burst_at: f64, battery: Option<bool>, es: bool }
 impl Demo {
     fn burst(&self, t: f64) -> f64 {
         let t = t - self.burst_at;
@@ -37,33 +38,35 @@ impl Demo {
         if t >= self.next_graph {
             let (cpu, memory) = simulation::global(t, burst);
             self.app.sample(Some(cpu), memory, now);
+            self.app.ingest_cpu_detail(tui::CpuDetailView { name: "Demo processor".into(), logical: 14, physical: Some(12), sockets: Some(1), base_mhz: Some(1300), current_mhz: Some((1900.0 + 2300.0 * burst.max(0.15 * simulation::wave(t, 1.0))) as u32), uptime_secs: 93_784 + t as u64,
+                usages: simulation::cores(t, burst), threads: Some(2894), handles: Some(121_508), l1_kb: Some(1128), l2_kb: Some(9216), l3_kb: Some(12_288) }, now);
             self.next_graph = t + tui::GRAPH_PERIOD.as_secs_f64();
         }
         if t >= self.next_rows {
             self.samples += 1;
             self.app.ingest(simulation::snapshot(t, burst, self.samples), now);
-            self.show_modules(t);
+            self.show_module(t);
             self.next_rows = t + self.app.settings.interval as f64 / 1000.0;
         }
         if self.app.settings.gpu && t >= self.next_gpu {
             self.app.ingest_gpu(Some(simulation::gpu(t, burst)), now);
             self.next_gpu = t + 0.5;
         }
-        // The modules are made up too: here they are only turned on and off.
+        // The only module is made up too. It is not there until someone asks for the list.
         for request in self.app.take_requests() {
             match request {
-                Request::Toggle(id) => if let Some(i) = simulation::modules::IDS.iter().position(|x| *x == id) { self.modules[i] = !self.modules[i]; self.show_modules(t); },
-                Request::Remove(id) => if let Some(i) = simulation::modules::IDS.iter().position(|x| *x == id) { self.modules[i] = false; self.show_modules(t); },
-                Request::List => self.app.set_listing(Listing::Ready { rejected: 0 }),
-                _ => {}
+                Request::List => { self.battery.get_or_insert(false); self.app.set_listing(Listing::Ready { rejected: 0 }); }
+                Request::Toggle(_) => self.battery = self.battery.map(|on| !on),
+                Request::Remove(_) => self.battery = Some(false),
+                _ => continue,
             }
+            self.show_module(t);
         }
         self.app.draw(&mut self.canvas, now);
     }
-    fn show_modules(&mut self, t: f64) {
+    fn show_module(&mut self, t: f64) {
         self.sequence += 1;
-        let views = simulation::modules::views(t, self.burst(t), self.sequence, self.es, self.modules);
-        self.app.set_modules(views, self.now());
+        if let Some(on) = self.battery { self.app.set_modules(vec![battery::battery(t, self.sequence, self.es, on)], self.now()); }
     }
 }
 
@@ -75,9 +78,10 @@ pub extern "C" fn demo_new(columns: usize, rows: usize, style: u32, spanish: u32
     let zero: Instant = unsafe { std::mem::zeroed() };
     let settings = Settings { lang: if spanish == 0 { Lang::En } else { Lang::Es }, drawing: [Drawing::Auto, Drawing::Blocks, Drawing::Ascii][style.min(2) as usize], ..Settings::default() };
     let mut demo = Demo { app: App::new(settings, true), canvas: Canvas::new(columns, rows), text: String::new(),
-        origin: zero + Duration::from_secs(3600), time: 0.0, next_graph: 0.0, next_rows: 0.0, next_gpu: 0.0, sequence: 0, samples: 0, burst_at: WARM_UP + 2.0, modules: [true; 4], es: spanish != 0 };
+        origin: zero + Duration::from_secs(3600), time: 0.0, next_graph: 0.0, next_rows: 0.0, next_gpu: 0.0, sequence: 0, samples: 0, burst_at: WARM_UP + 2.0, battery: None, es: spanish != 0 };
     // The page draws the labels, the corners and the icons, as the windows do.
     demo.app.set_look(Look::Own, false);
+    demo.app.enable_cpu_detail();
     // Starts with a full graph.
     for i in 0..(WARM_UP * 15.0) as u32 { demo.advance(f64::from(i) / 15.0); }
     Box::into_raw(Box::new(demo))
@@ -141,6 +145,16 @@ pub unsafe extern "C" fn demo_preset(demo: *mut Demo, preset: u32) {
         demo.app.handle(Input::Char('v'), demo.now());
         demo.next_gpu = demo.time;
     }
+}
+/// The detailed view of the battery monitor, for its own section of the page.
+/// # Safety
+/// See `demo_resize`.
+#[no_mangle]
+pub unsafe extern "C" fn demo_battery(demo: *mut Demo) {
+    let demo = &mut *demo;
+    demo.battery = Some(true);
+    demo.show_module(demo.time);
+    demo.app.handle(Input::Char('1'), demo.now());
 }
 /// Opens compiler.exe, which loads the CPU for a few seconds.
 /// # Safety

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
-<title>Rust Terminal Task Monitor: mira qué está haciendo tu PC</title>
+<title>dotop, Rust Terminal Task Monitor: mira qué está haciendo tu PC</title>
 <meta name="description" content="Monitor de procesos animado para la terminal de Windows. Gráficas en braille, bloques o ASCII. Pruébalo en la página, sin instalar nada.">
 <meta name="theme-color" content="#1a35c4">
 <link rel="canonical" href="https://rust-terminal-task-monitor.netlify.app/es/">
@@ -13,7 +13,7 @@
 <link rel="alternate" hreflang="x-default" href="https://rust-terminal-task-monitor.netlify.app/">
 <meta property="og:type" content="website">
 <meta property="og:locale" content="es_ES">
-<meta property="og:title" content="Rust Terminal Task Monitor">
+<meta property="og:title" content="dotop, Rust Terminal Task Monitor">
 <meta property="og:description" content="Mira qué está haciendo tu PC. Un monitor de procesos animado para la terminal de Windows.">
 <meta property="og:url" content="https://rust-terminal-task-monitor.netlify.app/es/">
 <meta property="og:image" content="https://rust-terminal-task-monitor.netlify.app/cover.png">
@@ -21,6 +21,7 @@
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preload" href="/logo.svg" as="image">
 <link rel="preload" href="/fonts/doto.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/panel.js"></script>
@@ -29,9 +30,11 @@
 <a class="skip" href="#contenido">Saltar al contenido</a>
 
 <header class="top wrap">
-  <a class="name" href="/es/">Rust Terminal Task Monitor</a>
+  <a class="name" href="/es/">dotop <span>Rust Terminal Task Monitor</span></a>
   <nav aria-label="Principal">
     <a href="#dibujo">Cómo dibuja</a>
+    <a href="#modulos">Módulos</a>
+    <a href="#preguntas">Preguntas</a>
     <a href="#instalar">Instalar</a>
     <a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor">Código en GitHub</a>
     <a href="/" lang="en" hreflang="en">English</a>
@@ -40,10 +43,17 @@
 
 <main id="contenido">
   <section class="hero wrap">
-    <h1>Mira qué está haciendo tu PC</h1>
+    <button type="button" class="logo" id="logo" aria-label="Girar el logo"><img src="/logo.svg" alt="dotop" width="560" height="240"></button>
     <div class="intro">
+      <h1>Mira qué está haciendo tu PC</h1>
       <p>Un monitor de procesos para la terminal de Windows que se entiende de un vistazo. Lo que carga el equipo sube, cambia de color y se mueve.</p>
       <a class="button" href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/latest">Descargar para Windows</a>
+      <ul class="spec">
+        <li>Versión 0.9.1</li>
+        <li>Windows 10 y 11, 64 bits</li>
+        <li>Menos de 1 MB, sin instalar nada</li>
+        <li>Gratis, AGPL-3.0</li>
+      </ul>
     </div>
   </section>
 
@@ -61,7 +71,7 @@
           <button type="button" data-key="g"><kbd>G</kbd> GPU</button>
           <button type="button" data-key="m"><kbd>M</kbd> RAM</button>
           <button type="button" data-key="n"><kbd>N</kbd> Nombre</button>
-          <button type="button" data-key="1"><kbd>1</kbd> Batería</button>
+          <button type="button" data-key="i"><kbd>I</kbd> Núcleos</button>
           <button type="button" data-key="f"><kbd>F</kbd> Buscar</button>
           <button type="button" data-key="s"><kbd>S</kbd> Ajustes</button>
           <button type="button" data-key="+" aria-label="Más, acercar el tiempo"><kbd>+</kbd></button>
@@ -69,7 +79,7 @@
           <button type="button" id="pausa" aria-pressed="false"><kbd>Espacio</kbd> <span>Pausar</span></button>
         </div>
       </div>
-      <p class="note" id="panel-ayuda">Es el programa real funcionando en tu navegador, con procesos y módulos inventados: no lee nada de tu equipo. Los temas y la vista simple se turnan hasta que lo tocas. Haz clic en el panel para usar las flechas, la rueda y las teclas.</p>
+      <p class="note" id="panel-ayuda">Es el programa real funcionando en tu navegador, con procesos inventados: no lee nada de tu equipo. Los temas y la vista simple se turnan hasta que lo tocas. Haz clic en el panel para usar las flechas, la rueda y las teclas.</p>
       <p class="visually-hidden" id="aviso" role="status"></p>
     </div>
   </section>
@@ -95,26 +105,55 @@
     </div>
   </section>
 
+  <section class="modules" id="modulos" aria-labelledby="modulos-titulo">
+    <div class="wrap">
+      <h2 id="modulos-titulo">Añade solo lo que necesitas</h2>
+      <p class="lead">dotop trae CPU, GPU, RAM y procesos. El resto se añade con módulos: programas pequeños y aparte que eliges tú, y que el panel dibuja como si fueran suyos.</p>
+      <article class="module">
+        <header>
+          <span class="glyph" aria-hidden="true">&#xe908;</span>
+          <div>
+            <h3>Monitor de batería</h3>
+            <p>El más completo hasta ahora. Convierte la batería de un portátil en algo que se puede leer, y va mucho más allá del porcentaje.</p>
+          </div>
+        </header>
+        <div class="panel"><canvas id="bateria" role="img" aria-label="Vista avanzada del monitor de batería, con datos inventados: estado, energía, salud, uso real, gráficas de carga y potencia, y salud por meses"></canvas></div>
+        <p class="note">En vivo, con datos inventados. Para tenerlo, pulsa <kbd>S</kbd> en dotop, abre <strong>Módulos disponibles</strong> y elige <strong>Monitor de batería</strong>.</p>
+        <dl class="points">
+          <div><dt>Las últimas 24 horas</dt><dd>Cuándo estuvo enchufado y cómo fue bajando.</dd></div>
+          <div><dt>Uso real</dt><dd>El consumo medio y lo que dura de verdad una carga completa.</dd></div>
+          <div><dt>Salud</dt><dd>Lo que admite hoy frente a lo que admitía de fábrica, mes a mes.</dd></div>
+          <div><dt>Potencia al momento</dt><dd>Vatios que entran o salen, voltaje y corriente.</dd></div>
+        </dl>
+      </article>
+      <ul class="how">
+        <li><h3>Son independientes</h3><p>Si uno falla, solo se para ese. El panel funciona igual sin ellos.</p></li>
+        <li><h3>Se comprueban</h3><p>dotop comprueba la firma de un módulo y su SHA-256 antes de instalarlo, y vuelve a comprobar el archivo cada vez que lo arranca.</p></li>
+        <li><h3>Cualquiera puede hacer uno</h3><p>En cualquier lenguaje: un módulo solo escribe líneas de texto. <a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/blob/main/docs/modules.md">Cómo hacer un módulo (en inglés)</a>.</p></li>
+      </ul>
+    </div>
+  </section>
+
   <section class="facts wrap" aria-labelledby="solo-mira">
     <h2 id="solo-mira">Solo mira</h2>
     <dl>
       <div><dt>No cierra procesos</dt><dd>Ni los pausa ni los cambia. No puedes romper nada por pulsar una tecla.</dd></div>
       <div><dt>No pide permisos de administrador</dt><dd>Lee lo mismo que cualquier usuario puede consultar en Windows.</dd></div>
-      <div><dt>Solo se conecta si se lo pides</dt><dd>Sin telemetría. Usa la red únicamente para descargar los <a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules">módulos</a> que elijas, y antes comprueba su firma. Aparte de ellos, solo escribe tus ajustes, en <code>taskmon.ini</code>.</dd></div>
-      <div><dt>No trae dependencias</dt><dd>Rust y las funciones de Windows. Todo el código está en el repositorio y puedes leerlo.</dd></div>
+      <div><dt>Solo se conecta si se lo pides</dt><dd>Sin telemetría. Usa la red únicamente para descargar los <a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules">módulos</a> que elijas, y antes comprueba su firma. Aparte de ellos, solo escribe tus ajustes, en <code>dotop.ini</code>.</dd></div>
+      <div><dt>No trae dependencias</dt><dd>Rust y las funciones de Windows. Todo el código del programa está en el repositorio y puedes leerlo.</dd></div>
     </dl>
   </section>
 
   <section class="versus" aria-labelledby="versus-titulo">
     <div class="wrap">
       <h2 id="versus-titulo">Comparado con el Administrador de tareas</h2>
-      <p class="lead">Probamos una compilación local previa a la 0.7.0 en un solo PC. Medimos Taskmon junto con su terminal y, al mismo tiempo, el Administrador de tareas. Cada pareja muestra la media de dos rondas de 30 segundos.</p>
+      <p class="lead">Probamos una compilación local previa a la 0.7.0 en un solo PC. Medimos dotop junto con su terminal y, al mismo tiempo, el Administrador de tareas. Cada pareja muestra la media de dos rondas de 30 segundos.</p>
       <details>
         <summary>Cómo medimos la CPU y la memoria</summary>
         <p>El 27 de diciembre de 2026 usamos Windows con 14 procesadores lógicos. Dejamos las dos ventanas visibles, sin solaparse. El panel de 88 × 30 celdas mostraba la vista general, con la GPU activada, sin módulos y con una lectura de procesos por segundo. En la segunda pasada invertimos el orden de las pruebas.</p>
         <p><strong>CPU del equipo.</strong> El 100 % equivale a todo el PC. Dividimos el tiempo de CPU acumulado durante cada ronda entre la duración real de la ronda y entre 14. Multiplicamos por 100 para obtener el porcentaje.</p>
         <p><strong>Memoria.</strong> Tomamos siete muestras de la RAM en uso (conjunto de trabajo), desde el inicio hasta el segundo 30, cada cinco segundos. Mostramos la media en MiB. Al sumar procesos, algunas páginas compartidas pueden contarse dos veces.</p>
-        <p><strong>Ahorro.</strong> Dividimos la media de Taskmon con su terminal entre la del Administrador de tareas en las mismas rondas. Restamos ese cociente de 1 y multiplicamos por 100. Calculamos la CPU y la memoria por separado antes de redondear.</p>
+        <p><strong>Ahorro.</strong> Dividimos la media de dotop con su terminal entre la del Administrador de tareas en las mismas rondas. Restamos ese cociente de 1 y multiplicamos por 100. Calculamos la CPU y la memoria por separado antes de redondear.</p>
         <p>En la consola clásica sumamos el consumo de conhost. En una sesión nueva de Windows Terminal sumamos los procesos WindowsTerminal y OpenConsole. Excluimos el trabajo de la GPU y del compositor del escritorio. No medimos a pantalla completa. Los resultados pueden variar en otro equipo.</p>
       </details>
       <table aria-labelledby="versus-titulo">
@@ -122,7 +161,7 @@
         <thead><tr><th scope="col">Programa</th><th scope="col">Memoria</th><th scope="col">CPU del equipo</th></tr></thead>
         <tbody>
           <tr>
-            <th scope="row">Taskmon + Windows Terminal</th>
+            <th scope="row">dotop + Windows Terminal</th>
             <td><span class="metric">Memoria </span>161,1 MiB<meter aria-hidden="true" min="0" max="240" value="161.1"></meter></td>
             <td><span class="metric">CPU del equipo </span>0,177 %<meter aria-hidden="true" min="0" max="0.4" value="0.177"></meter></td>
           </tr>
@@ -134,7 +173,7 @@
         </tbody>
         <tbody>
           <tr>
-            <th scope="row">Taskmon + consola clásica</th>
+            <th scope="row">dotop + consola clásica</th>
             <td><span class="metric">Memoria </span>31,0 MiB<meter aria-hidden="true" min="0" max="240" value="31.0"></meter></td>
             <td><span class="metric">CPU del equipo </span>0,318 %<meter aria-hidden="true" min="0" max="0.4" value="0.318"></meter></td>
           </tr>
@@ -149,13 +188,34 @@
     </div>
   </section>
 
+  <section class="more wrap">
+    <div id="preguntas">
+      <h2>Preguntas</h2>
+      <details><summary>¿Sustituye al Administrador de tareas?</summary><p>Para ver qué carga tu PC, sí. Para cerrar un proceso, no: dotop solo mira. El Administrador también tiene funciones que dotop no tiene.</p></details>
+      <details><summary>¿Por qué avisa Windows o un antivirus?</summary><p>El programa no está firmado, porque un certificado cuesta dinero cada año. Algún motor de VirusTotal lo marca. El código es público, y GitHub certifica que cada descarga se ha compilado a partir de él. <a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/blob/main/README.es.md#instalar">Cómo comprobarlo</a>.</p></details>
+      <details><summary>¿Qué terminal necesito?</summary><p>Cualquiera. En Windows Terminal 1.22 o posterior y en la consola clásica verás los iconos y los puntos redondos. En las demás, usa lo que sepan dibujar.</p></details>
+      <details><summary>¿Funciona en Windows 10?</summary><p>Está hecho para Windows 10 y 11, pero solo se ha probado en Windows 11.</p></details>
+      <details><summary>Tenía taskmon. ¿Qué hago?</summary><p>Extrae dotop en la misma carpeta y ábrelo. Tus ajustes y módulos se quedan. Después puedes borrar <code>taskmon.exe</code>.</p></details>
+      <details><summary>¿Qué datos envía?</summary><p>Ninguno. Solo usa la red para ver la lista de módulos y descargar los que pidas.</p></details>
+    </div>
+    <div>
+      <h2>Novedades</h2>
+      <ol class="versions">
+        <li><h3>0.9.1</h3><time datetime="2026-12-29">29 de diciembre de 2026</time><p>Nombre nuevo: taskmon pasa a llamarse dotop. Un logo en puntos y un icono nuevo.</p></li>
+        <li><h3>0.9.0</h3><time datetime="2026-12-28">28 de diciembre de 2026</time><p>Iconos y puntos propios sin instalar nada, vistas avanzadas para los módulos y una vista nueva de los núcleos.</p></li>
+        <li><h3>0.8.0</h3><time datetime="2026-12-27">27 de diciembre de 2026</time><p>Módulos independientes, cada uno con su versión.</p></li>
+      </ol>
+      <p><a href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases">Todas las versiones</a></p>
+    </div>
+  </section>
+
   <section class="install" id="instalar" aria-labelledby="instalar-titulo">
     <div class="wrap">
       <h2 id="instalar-titulo">Instalar</h2>
       <div class="ways">
         <div>
           <h3>Descargar</h3>
-          <p>Baja el <code>.zip</code>, descomprímelo y abre <code>taskmon.exe</code>. Para Windows 10 y 11 de 64 bits.</p>
+          <p>Baja el <code>.zip</code>, descomprímelo y abre <code>dotop.exe</code>. Para Windows 10 y 11 de 64 bits.</p>
           <a class="button" href="https://github.com/exequiel-gualtieri/rust-terminal-task-monitor/releases/latest">Descargar para Windows</a>
           <p class="small">El programa no está firmado, así que Windows puede mostrar un aviso la primera vez. Junto al <code>.zip</code> tienes su suma SHA-256 para comprobarlo.</p>
         </div>
@@ -165,10 +225,22 @@
           <pre id="comandos" tabindex="0"><code>git clone --recurse-submodules https://github.com/exequiel-gualtieri/rust-terminal-task-monitor.git
 cd rust-terminal-task-monitor
 cargo build --release
-.\target\release\taskmon.exe</code></pre>
+.\target\release\dotop.exe</code></pre>
           <button type="button" class="button" id="copiar" hidden>Copiar comandos</button>
         </div>
       </div>
+    </div>
+  </section>
+
+  <section class="coffee wrap" aria-labelledby="cafe">
+    <svg viewBox="0 0 110 110" width="110" height="110" aria-hidden="true"><path fill="#ffffff" d="M0.8 45a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM10.8 45a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM20.8 45a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM30.8 45a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM40.8 45a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM50.8 45a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM60.8 45a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM70.8 45a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM0.8 55a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM70.8 55a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM80.8 55a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM90.8 55a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM100.8 55a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM0.8 65a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM70.8 65a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM100.8 65a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM0.8 75a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM70.8 75a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM100.8 75a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM0.8 85a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM70.8 85a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM80.8 85a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM90.8 85a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM100.8 85a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM0.8 95a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM70.8 95a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM10.8 105a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM20.8 105a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM30.8 105a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM40.8 105a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM50.8 105a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM60.8 105a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0z"/><path fill="#ffd84a" d="M10.8 55a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM20.8 55a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM30.8 55a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM40.8 55a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM50.8 55a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM60.8 55a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM10.8 65a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM20.8 65a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM30.8 65a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM40.8 65a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM50.8 65a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM60.8 65a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM10.8 75a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM20.8 75a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM30.8 75a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM40.8 75a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM50.8 75a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM60.8 75a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM10.8 85a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM20.8 85a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM30.8 85a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM40.8 85a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM50.8 85a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM60.8 85a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM10.8 95a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM20.8 95a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM30.8 95a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM40.8 95a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM50.8 95a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM60.8 95a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0z"/><path fill="#a9b8ff" d="M30.8 5a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM60.8 5a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM20.8 15a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM50.8 15a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM30.8 25a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0zM60.8 25a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0z"/></svg>
+    <div>
+      <h2 id="cafe">¿Te gusta dotop?</h2>
+      <p>Es gratis y no tiene anuncios. Si te resulta útil, puedes invitarme a un café.</p>
+    </div>
+    <div class="give">
+      <a class="button" href="https://ko-fi.com/gualtieri">Un café en Ko-fi</a>
+      <a href="https://www.paypal.com/paypalme/gualtieridev">PayPal</a>
     </div>
   </section>
 </main>

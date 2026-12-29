@@ -31,8 +31,8 @@ if (!$dir.FullName.StartsWith((Join-Path $root 'ejecutable\'),[StringComparison]
     $dir.Attributes -band [IO.FileAttributes]::ReparsePoint -or (Get-ChildItem -Force -LiteralPath $dir.FullName)) {
     throw 'Use an empty working directory inside ejecutable/'
 }
-$exe = Join-Path $dir.FullName 'taskmon.exe'
-$ini = Join-Path $dir.FullName 'taskmon.ini'
+$exe = Join-Path $dir.FullName 'dotop.exe'
+$ini = Join-Path $dir.FullName 'dotop.ini'
 $cores = [Environment]::ProcessorCount
 if ($cores -ne (Get-CimInstance Win32_ComputerSystem -Property NumberOfLogicalProcessors).NumberOfLogicalProcessors -or $cores -gt 64) {
     throw 'This benchmark requires one processor group and access to all logical CPUs'
@@ -41,7 +41,7 @@ $tm = @(Get-Process Taskmgr -ErrorAction SilentlyContinue)
 if ($tm.Count -ne 1 -or !$tm[0].MainWindowHandle) { throw 'Show a single Task Manager on the left of the desktop' }
 $manager = $tm[0]
 $mh = $manager.MainWindowHandle
-if (Get-Process taskmon -ErrorAction SilentlyContinue) { throw 'Another monitor is running' }
+if (Get-Process dotop -ErrorAction SilentlyContinue) { throw 'Another monitor is running' }
 if (Get-Process blender -ErrorAction SilentlyContinue) { throw 'Check background workload first' }
 $report = [ordered]@{
     date = Get-Date -Format 'yyyy-MM-dd'
@@ -168,7 +168,7 @@ function Get-Counters {
     [pscustomobject]@{cpu=$cpu; ram=$ram; system=[DesktopBench]::Times()}
 }
 function Invoke-Pair($version, $kind, $round) {
-    if (Get-Process taskmon -ErrorAction SilentlyContinue) { throw 'Expected no other instance' }
+    if (Get-Process dotop -ErrorAction SilentlyContinue) { throw 'Expected no other instance' }
     if ($kind -eq 'terminal' -and (Get-Process WindowsTerminal -ErrorAction SilentlyContinue)) { throw 'Windows Terminal is already in use' }
     Copy-Item -LiteralPath $cases[$version] -Destination $exe -Force
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $digests[$version]) { throw 'Test copy hash mismatch' }
@@ -186,7 +186,7 @@ function Invoke-Pair($version, $kind, $round) {
         }
         for ($i=0; $i -lt 40 -and !$monitor; $i++) {
             Start-Sleep -Milliseconds 250
-            $monitor = Get-Process taskmon -ErrorAction SilentlyContinue | Where-Object Path -eq $exe | Select-Object -First 1
+            $monitor = Get-Process dotop -ErrorAction SilentlyContinue | Where-Object Path -eq $exe | Select-Object -First 1
         }
         if (!$monitor) { throw 'Could not identify the test process' }
         Start-Sleep -Milliseconds 900

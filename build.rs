@@ -10,7 +10,7 @@ fn main() {
     let mut res = Vec::new();
     entry(&mut res, 0, 0, 0, &[]); // mandatory empty first entry
     icon(&mut res, &fs::read(ICON).expect("the icon is missing"));
-    link("taskmon", &res);
+    link("dotop", &res);
     let manifest = fs::read("app.manifest").expect("app.manifest is missing");
     entry(&mut res, 24, 1, 0x1030, &manifest); // RT_MANIFEST, id 1
     link("taskmon-gui", &res);

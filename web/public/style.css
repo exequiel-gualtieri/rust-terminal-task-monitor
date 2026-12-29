@@ -26,12 +26,17 @@ code { font-size: 0.9em; }
 
 .top { display: flex; flex-wrap: wrap; gap: 0.5rem 2rem; justify-content: space-between; align-items: baseline; padding-block: 1.5rem; }
 .name { font-weight: 700; text-decoration: none; }
+.name span { margin-inline-start: 0.5rem; font-weight: 400; }
 nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1.75rem; }
 .top a { padding-block: 0.25rem; }
 
-.hero { display: grid; gap: 2rem; padding-block: 1.25rem 2.25rem; }
-h1 { font-size: clamp(3rem, 8.4vw, 7.25rem); line-height: 0.86; }
-.intro { display: flex; flex-wrap: wrap; gap: 1.5rem 3rem; align-items: center; justify-content: space-between; }
+/* The logo reads the same upside down, so it can be turned. Its light is the one of the panel. */
+.hero { display: grid; grid-template-columns: 8fr 5fr; gap: 2rem 4rem; align-items: center; padding-block: 1.5rem 3.5rem; }
+.logo { display: block; width: 100%; padding: 0; border: 0; background: radial-gradient(closest-side, #3a58ee, transparent); cursor: pointer; }
+.logo img { display: block; width: 100%; height: auto; transition: rotate 0.9s cubic-bezier(0.3, 0, 0.2, 1); }
+.intro { display: grid; gap: 1.5rem; justify-items: start; }
+h1 { font-size: clamp(2.25rem, 4.2vw, 3.5rem); line-height: 0.95; }
+.spec { margin: 0.5rem 0 0; padding: 0; list-style: none; color: var(--suave); font-size: 1rem; }
 
 .button { display: inline-block; background: var(--sol); color: var(--tinta); border: 0; border-radius: 0; font: 700 1.0625rem/1.2 Atkinson, "Segoe UI", system-ui, sans-serif; padding: 1rem 1.5rem; text-decoration: none; cursor: pointer; box-shadow: var(--celda) var(--celda) 0 var(--tinta); }
 .button:hover { background: #fff; }
@@ -58,6 +63,22 @@ figure { margin: 0; }
 figure canvas { display: block; width: 100%; height: auto; aspect-ratio: 3 / 2; }
 figcaption { margin-top: 1.25rem; max-width: 40ch; color: var(--suave); }
 figcaption strong { display: block; font-size: 1.5rem; line-height: 1.3; color: var(--papel); }
+
+.modules { background: var(--papel); color: var(--tinta); padding-block: 6rem; }
+.modules :focus-visible { outline-color: var(--consola); }
+.module { margin-top: 3.5rem; }
+.module header { display: flex; gap: 1.5rem; align-items: center; margin-bottom: 2rem; }
+.module h3 { font-size: clamp(1.75rem, 3vw, 2.5rem); margin-bottom: 0.5rem; }
+/* An icon of the program: two cells wide. */
+.glyph { flex: none; display: grid; place-items: center; width: 6rem; height: 6rem; background: var(--consola); color: var(--sol); font: 4rem/1 "Taskmon Symbols"; padding-right: 1.7rem; padding-left: 0.7rem; }
+.modules .panel canvas { aspect-ratio: 1.75; }
+.modules .note { color: inherit; }
+.modules kbd { color: var(--consola); font-weight: 700; }
+.points { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2rem; margin-top: 2.5rem; }
+.points div, .points div:first-child { display: block; padding: 0; border: 0; }
+.points dt { margin-bottom: 0.25rem; }
+.how { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2rem 3rem; margin: 4rem 0 0; padding: 2.5rem 0 0; border-top: 2px solid var(--consola); list-style: none; }
+.how h3 { margin-bottom: 0.5rem; }
 
 .facts { display: grid; grid-template-columns: 4fr 7fr; gap: 3rem; padding-block: 6rem; }
 dl { margin: 0; }
@@ -89,6 +110,17 @@ tbody tr:not(:last-child) meter::-webkit-meter-optimum-value { background: var(-
 tbody tr:not(:last-child) meter::-moz-meter-bar { background: var(--sol); }
 .versus .note { margin-top: 2rem; }
 
+.more { display: grid; grid-template-columns: 7fr 5fr; gap: 4rem 5rem; padding-block: 6rem; }
+.more h2 { margin-bottom: 2rem; }
+.more details { border-top: 1px solid #6d82ee; }
+.more summary { cursor: pointer; font-weight: 700; font-size: 1.25rem; line-height: 1.3; padding-block: 1.1rem; }
+.more summary:hover { color: var(--sol); }
+.more details p { padding-bottom: 1.5rem; }
+.versions { margin: 0 0 1.5rem; padding: 0; list-style: none; }
+.versions li { padding-bottom: 1.75rem; }
+.versions h3 { margin: 0; display: inline; }
+.versions time { margin-inline-start: 0.75rem; color: var(--suave); }
+
 .install { background: var(--papel); color: var(--tinta); padding-block: 6rem; }
 .install :focus-visible { outline-color: var(--consola); }
 .install .button { box-shadow: var(--celda) var(--celda) 0 var(--consola); }
@@ -98,9 +130,16 @@ tbody tr:not(:last-child) meter::-moz-meter-bar { background: var(--sol); }
 .small { margin-top: 2rem; font-size: 1rem; }
 pre { background: var(--tinta); color: var(--papel); margin: 1rem 0 0; padding: 1.25rem; overflow-x: auto; font-size: 0.9375rem; line-height: 1.7; }
 pre code { font-size: inherit; }
-footer { padding-block: 3rem; }
+.coffee { display: grid; grid-template-columns: auto 1fr auto; gap: 1.5rem 3rem; align-items: center; padding-block: 4rem 2.5rem; }
+.coffee svg { display: block; }
+.coffee h2 { font-size: clamp(2rem, 4vw, 3rem); margin-bottom: 0.75rem; }
+.give { display: flex; flex-wrap: wrap; gap: 1rem 2rem; align-items: center; }
+footer { padding-block: 2.5rem 3rem; }
 
 @media (max-width: 60rem) {
+  .hero, .more, .coffee { grid-template-columns: 1fr; }
+  .points { grid-template-columns: 1fr 1fr; }
+  .how { grid-template-columns: 1fr; }
   .facts, .ways { grid-template-columns: 1fr; }
   .lenses { grid-template-columns: 1fr; max-width: 30rem; }
   .facts { gap: 2rem; }
@@ -108,7 +147,11 @@ footer { padding-block: 3rem; }
 @media (max-width: 40rem) {
   .wrap { width: calc(100% - 2rem); }
   .stage .panel { margin-inline: -1rem; padding-inline: 0.25rem; }
-  .panel canvas { aspect-ratio: 0.8; }
+  .panel canvas, .modules .panel canvas { aspect-ratio: 0.8; }
+  .modules, .more { padding-block: 4rem; }
+  .modules .panel { margin-inline: -1rem; padding-inline: 0.25rem; }
+  .module header { align-items: start; flex-direction: column; }
+  .points { grid-template-columns: 1fr; }
   .cells, .facts, .install, .versus { padding-block: 4rem; }
   tbody tr { display: grid; padding-block: 1rem; }
   tbody th { width: auto; }
@@ -117,7 +160,7 @@ footer { padding-block: 3rem; }
   .versus .metric { display: block; font-size: 1rem; font-weight: 400; color: var(--suave); margin-bottom: 0.25rem; }
   dl div { grid-template-columns: 1fr; }
 }
-@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .logo img { transition: none; } }
 @media (forced-colors: active) { .button, .keys button { border: 1px solid; } }
 /* Searching needs a keyboard, which a touch screen does not open here. */
 @media (hover: none) { [data-key="f"] { display: none; } }

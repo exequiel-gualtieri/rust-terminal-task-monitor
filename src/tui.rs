@@ -74,7 +74,7 @@ const BOX: usize = 30;
 /// Large values change four times per second: with every frame they could not be read.
 const LARGE_PERIOD: Duration = Duration::from_millis(250);
 const FRESH_SECS: f64 = 3.0;
-const SETTINGS_WIDTH: usize = 45;
+const SETTINGS_WIDTH: usize = 46;
 pub const MIN_WIDTH: usize = 56;
 pub const MIN_HEIGHT: usize = 12;
 
@@ -111,6 +111,33 @@ impl Canvas {
     }
     fn fill(&mut self, x: usize, y: usize, w: usize, h: usize, bg: Rgb) {
         for j in y..y + h { for i in x..x + w { self.put(i, j, ' ', self.theme.text, bg); } }
+    }
+    /// Light around what is drawn in some rows, in its own colors. A window has no transparency, so it goes in the background
+    /// of each cell, and the empty ones have two halves, which makes the steps half as high.
+    fn glow(&mut self, top: usize, rows: usize) {
+        const REACH: (usize, usize) = (9, 9);
+        // How much light arrives from the center of a cell to a half of another one, by columns and halves.
+        let light: Vec<f32> = (0..REACH.1).flat_map(|t| (0..=REACH.0).map(move |x| (-((x * x) as f32 + (t as f32 + 0.5).powi(2)) / 13.0).exp())).collect();
+        let lit: Vec<(usize, usize, Rgb)> = (top..(top + rows).min(self.height)).flat_map(|y| (0..self.width).map(move |x| (x, y)))
+            .filter_map(|(x, y)| { let cell = self.cells[y * self.width + x]; (cell.ch != ' ').then_some((x, y, cell.fg)) }).collect();
+        let at = |x: usize, half: usize| {
+            let mut sum = [0.0f32; 4];
+            for (i, j, color) in &lit {
+                // Between the center of a cell, 2 * j + 1, and that of a half, half + 0.5.
+                let (dx, dy) = (x.abs_diff(*i), if half > 2 * j { half - 2 * j - 1 } else { 2 * j - half });
+                if dx > REACH.0 || dy >= REACH.1 { continue; }
+                let k = light[dy * (REACH.0 + 1) + dx];
+                for (to, from) in sum.iter_mut().zip([color.0, color.1, color.2, 1]) { *to += f32::from(from) * k; }
+            }
+            let color = [0, 1, 2].map(|i| (sum[i] / sum[3].max(0.01)) as u8);
+            mix(self.theme.bg, (color[0], color[1], color[2]), 0.24 * f64::from(sum[3] / (sum[3] + 6.0)))
+        };
+        // All their steps, and not those of `put`: here they would be seen as bands.
+        let (from, to) = (top.saturating_sub(REACH.1 / 2), (top + rows + REACH.1 / 2).min(self.height));
+        let colors: Vec<(Rgb, Rgb)> = (from..to).flat_map(|y| (0..self.width).map(move |x| (x, y))).map(|(x, y)| (at(x, 2 * y), at(x, 2 * y + 1))).collect();
+        for (cell, (up, down)) in self.cells[from * self.width..to * self.width].iter_mut().zip(colors) {
+            if cell.ch != ' ' { cell.bg = mix(up, down, 0.5); } else if up == down { cell.bg = down; } else { *cell = Cell { ch: '\u{2580}', fg: up, bg: down }; }
+        }
     }
     fn bg(&self, x: usize, y: usize) -> Rgb { if x < self.width && y < self.height { self.cells[y * self.width + x].bg } else { self.theme.bg } }
     /// Title with a space at each side. With labels, the ends go in those two, so both take the same.
@@ -270,6 +297,13 @@ const MEMORY_ICONS: u32 = MEMORY + 24;
 /// Sent once to a window that keeps our drawings: nothing is installed, and they go with it.
 #[cfg(any(windows, test))]
 pub const DRAWINGS: &str = include_str!("../fonts/terminal.txt");
+/// The logo for the windows with our font or our drawings: which character goes in each cell, from `0`. The dots are in true
+/// circles, with the golden ratio (tools/make-font.py). Upside down it is the same.
+const FINE_LOGO: &str = include_str!("../fonts/logo.txt");
+/// Its characters in the font of the classic console. In the memory of Windows Terminal, they take the places of the icons.
+const LOGO_FONT: u32 = 0xea00;
+#[cfg(any(windows, test))]
+const LOGO_DRAWINGS: &str = include_str!("../fonts/logo-terminal.txt");
 /// The drawings of the modules, in the cells of a frame. The window never sees these codes.
 const FIRST_DRAWING: char = '\u{f0000}';
 const LAST_DRAWING: char = '\u{f0fff}';
@@ -359,7 +393,7 @@ const PROGRAMS: [(char, &str); 25] = [
     ('\u{e917}', "vlc mpv"), // play
     ('\u{e918}', "notepad notepad++ winword acrobat acrord32"), // sheet
     ('\u{e919}', "taskmgr perfmon"), // bars
-    ('\u{e91a}', "taskmon"), // pulse
+    ('\u{e91a}', "dotop taskmon"), // pulse
     ('\u{e91b}', "excel"), // table
     ('\u{e91c}', "powerpnt"), // slides
     ('\u{e91d}', "outlook olk thunderbird"), // letter
@@ -442,7 +476,7 @@ pub struct App {
     /// The window keeps drawings in its memory. Always with `Look::Memory`.
     pub keeps: bool,
     places: Option<Places>,
-    drawings: Vec<(String, String, Dots)>,
+    drawings: Vec<(String, String, Dots)>, small: bool,
     epoch: Option<Instant>,
     pub stopped: bool,
     layout: Layout,
@@ -471,7 +505,7 @@ impl App {
             target_cpu: 0.0, target_gpu: 0.0, target_ram: 0.0, shown_cpu: 0.0, shown_gpu: 0.0, shown_ram: 0.0, cpu_ceiling: 20.0, gpu_ceiling: 20.0, memory: None, sequence: 0, sample_ms: 0.0, partial: 0, truncated: false, incomplete: false,
             last_sample: None, sort: Sort::Cpu, descending: true, selected: None, top: 0, shown_top: 0.0,
             last_scroll: None, paused: None, graph_clock: None,
-            settings, theme: String::new(), column: None, changes: Vec::new(), storage: Storage::None, editing: None, fine, look: Look::Plain, keeps: false, places: None, drawings: Vec::new(), epoch: None, stopped: false, layout: Layout::default(), last_tick: None, modules: None, levels: HashMap::new(), graphs: HashMap::new(), cpu_mhz: None, view: None, view_areas: Vec::new(), large: HashMap::new(), listing: Listing::Idle, requests: Vec::new(), cpu_detail_enabled:false,cpu_detail_open:false,cpu_detail:None,cpu_histories:Vec::new(),cpu_page:0 }
+            settings, theme: String::new(), column: None, changes: Vec::new(), storage: Storage::None, editing: None, fine, look: Look::Plain, keeps: false, places: None, drawings: Vec::new(), small: false, epoch: None, stopped: false, layout: Layout::default(), last_tick: None, modules: None, levels: HashMap::new(), graphs: HashMap::new(), cpu_mhz: None, view: None, view_areas: Vec::new(), large: HashMap::new(), listing: Listing::Idle, requests: Vec::new(), cpu_detail_enabled:false,cpu_detail_open:false,cpu_detail:None,cpu_histories:Vec::new(),cpu_page:0 }
     }
 
     pub fn ingest(&mut self, s: Snapshot, now: Instant) {
@@ -945,7 +979,16 @@ impl App {
 
     pub fn draw(&mut self, c: &mut Canvas, now: Instant) {
         c.memory = self.look == Look::Memory;
+        let before = std::mem::take(&mut self.small);
         self.paint(c, now);
+        #[cfg(any(windows, test))]
+        if c.memory && self.small != before {
+            // The logo takes the places of the icons, and leaves them empty.
+            if self.small { c.before.push_str(LOGO_DRAWINGS); } else { self.places = Some(Places { first: MEMORY_ICONS, all: vec![Place { icon: ' ', dots: None, used: 0 }; ICONS.count()], frame: 4 }); }
+        }
+        #[cfg(not(any(windows, test)))]
+        let _ = before;
+        if self.small { return; }
         if !c.memory && (!self.keeps || self.drawings.is_empty()) { return; }
         let look = self.look;
         let places = self.places.get_or_insert_with(|| Places::new(look));
@@ -967,7 +1010,7 @@ impl App {
         let (w, h) = (c.width, c.height);
         if w < MIN_WIDTH || h < MIN_HEIGHT {
             self.layout = Layout::default();
-            c.text(0, 0, w, &format!("{} ({MIN_WIDTH}x{MIN_HEIGHT})", self.tr("Enlarge the window", "Agranda la ventana")), th.text);
+            self.draw_card(c);
             return;
         }
         self.view_areas.clear();
@@ -1610,7 +1653,68 @@ impl App {
     }
 }
 
+/// The name in dots. Turned upside down it reads the same: the d becomes the p. Two rows make a line of cells.
+const LOGO: [&str; 11] = [
+    "....#........................",
+    "....#.........#..............",
+    "....#.........#..............",
+    ".####..###..###....###..####.",
+    "#...#.#...#...#...#...#.#...#",
+    "#...#.#...#...#...#...#.#...#",
+    "#...#.#...#...#...#...#.#...#",
+    ".####..###....###..###..####.",
+    "..............#.........#....",
+    "..............#.........#....",
+    "........................#....",
+];
 impl App {
+    /// The window is too small for the panel: what this is, and the size it needs. What does not fit is left out.
+    fn draw_card(&mut self, c: &mut Canvas) {
+        self.small = true;
+        let (th, w, h) = (c.theme, c.width, c.height);
+        c.fill(0, 0, w, h, th.bg);
+        let about = [("Rust Terminal Task Monitor".to_string(), th.text), (format!("{} | AGPL-3.0 | \u{a9} 2026 Exequiel Gualtieri", env!("CARGO_PKG_VERSION")), th.muted),
+            ("rust-terminal-task-monitor.netlify.app".to_string(), th.muted)];
+        let first = match self.look { _ if self.style() != Style::Fine => None, Look::Own => Some(LOGO_FONT), Look::Memory => Some(MEMORY_ICONS), _ => None };
+        let (logo_w, logo_h) = (if first.is_some() { 28 } else { LOGO[0].len() }, LOGO.len().div_ceil(2));
+        let logo = if w >= logo_w + 2 && h > logo_h { logo_h } else { 0 };
+        // The name first, then its version and then the page. The last line is always the size.
+        let lines = about.iter().take_while(|(s, _)| s.chars().count() <= w).count().min(h.saturating_sub(logo + 1));
+        let gaps = h.saturating_sub(logo + lines + 1).min(2);
+        // The space that is left goes above and below by the golden ratio.
+        let mut y = h.saturating_sub(logo + lines + 1 + gaps) * 382 / 1000;
+        let left = w.saturating_sub(logo_w) / 2;
+        // Not the exact color of the text: dots in it are taken for the line of a trend.
+        let colors = [th.accent, mix(th.text, th.bg, 0.12), th.cpu[1]];
+        if let Some(first) = first {
+            for (row, line) in FINE_LOGO.lines().take(logo).enumerate() {
+                for (x, n) in line.bytes().enumerate().filter(|(_, n)| *n >= b'0') {
+                    let color = colors[match x { 0..=5 | 22.. => 0, 12..=15 => 2, _ => 1 }];
+                    c.put(left + x, y + row, char::from_u32(first + u32::from(n - b'0')).unwrap_or(' '), color, th.bg);
+                }
+            }
+        }
+        for row in 0..if first.is_some() { 0 } else { logo } {
+            for x in 0..LOGO[0].len() {
+                let on = |y: usize| LOGO.get(y).is_some_and(|r| r.as_bytes()[x] == b'#');
+                let ch = match (on(row * 2), on(row * 2 + 1), self.style()) {
+                    (false, false, _) => continue,
+                    (true, true, Style::Fine) => '\u{28ff}', (true, false, Style::Fine) => '\u{281b}', (false, true, Style::Fine) => '\u{28e4}',
+                    (true, true, Style::Blocks) => '\u{2588}', (true, false, Style::Blocks) => '\u{2580}', (false, true, Style::Blocks) => '\u{2584}',
+                    (true, true, _) => '#', (true, false, _) => '\'', (false, true, _) => '.',
+                };
+                c.put(left + x, y + row, ch, colors[match x / 6 { 0 | 4 => 0, 2 => 2, _ => 1 }], th.bg);
+            }
+        }
+        if logo > 0 && self.style() != Style::Ascii { c.glow(y, logo); }
+        y += logo + usize::from(gaps == 2);
+        let mut centered = |y: usize, s: &str, fg: Rgb| { let n = s.chars().count(); c.text(w.saturating_sub(n) / 2, y, w, s, fg); };
+        for (s, fg) in &about[..lines] { centered(y, s, *fg); y += 1; }
+        centered(y + usize::from(gaps > 0), &format!("{} ({MIN_WIDTH}x{MIN_HEIGHT})", self.tr("Enlarge the window", "Agranda la ventana")), th.accent);
+        // The exact background, as the light around the logo ends in it.
+        let flat = Canvas::near(th.bg);
+        for cell in c.cells.iter_mut().filter(|cell| cell.bg == flat) { cell.bg = th.bg; }
+    }
     fn draw_settings(&mut self, c: &mut Canvas, chosen: usize, x: usize, y: usize, w: usize, seconds: f64) {
         const FIELD: usize = 24; // "< " + 18 + " >"
         let th = c.theme;
@@ -1714,8 +1818,8 @@ impl App {
             }
             let (note, color) = match self.storage {
                 Storage::None => return,
-                Storage::Saved => (self.tr("Saved in taskmon.ini", "Se guarda en taskmon.ini"), th.muted),
-                Storage::Failed => (self.tr("Could not save taskmon.ini", "No se pudo guardar taskmon.ini"), th.cpu[2]),
+                Storage::Saved => (self.tr("Saved in dotop.ini", "Se guarda en dotop.ini"), th.muted),
+                Storage::Failed => (self.tr("Could not save dotop.ini", "No se pudo guardar dotop.ini"), th.cpu[2]),
             };
             c.text(x + 2, y + lines + gap, w - 3, note, color);
         }
@@ -2472,7 +2576,7 @@ mod tests {
         let mut wide = Canvas::new(120, 30);
         a.handle(Input::Char('s'), t); a.draw(&mut wide, t);
         let text = screen(&wide);
-        assert!(text.contains("SETTINGS") && text.contains("p1.exe") && text.contains("Saved in taskmon.ini"), "{text}");
+        assert!(text.contains("SETTINGS") && text.contains("p1.exe") && text.contains("Saved in dotop.ini"), "{text}");
         assert_eq!(a.layout.set.y, 3, "drawer starts immediately under its title");
         assert_eq!(a.layout.list_w, 120 - SETTINGS_WIDTH);
         assert!(text.lines().nth(2).unwrap().chars().skip(120 - SETTINGS_WIDTH).collect::<String>().contains("SETTINGS"));
@@ -2499,6 +2603,23 @@ mod tests {
         for _ in 0..9 { a.handle(Input::Down, t); }
         a.handle(Input::Up, t); a.handle(Input::Enter, t); a.handle(Input::Down, t); a.draw(&mut wide, t);
         assert!(!a.has_gpu() && pids(&a) == [1, 2] && screen(&wide).contains("Desactivada"));
+        // Too small for the panel: the name, the same upside down, and the size it needs.
+        assert!((0..LOGO.len()).all(|y| LOGO[y].chars().rev().eq(LOGO[LOGO.len() - 1 - y].chars())));
+        for (w, h) in [(55, 11), (55, 40), (120, 11), (31, 7), (30, 20), (26, 1)] {
+            let mut card = Canvas::new(w, h); a.draw(&mut card, t); let text = screen(&card);
+            assert!(text.contains("Agranda la ventana (56x12)"), "{w}x{h}: {text}");
+            assert_eq!(text.contains('\u{28ff}'), w >= 31 && h >= 7, "{w}x{h}: {text}");
+        }
+        // With our drawings, the logo takes the places of the icons, which are sent again when the panel is back.
+        assert!(FINE_LOGO.lines().count() == 6 && FINE_LOGO.lines().all(|l| l.len() == 28));
+        let last = FINE_LOGO.bytes().max().unwrap() - b'0';
+        assert!(usize::from(last) < ICONS.count() * 2 && LOGO_DRAWINGS.split_once('@').unwrap().1.matches(';').count() == usize::from(last));
+        let mut b = App::new(Settings::default(), true); let mut sent = String::new(); b.set_look(Look::Memory, true);
+        for (w, h, logo, icon) in [(80, 25, false, false), (54, 11, true, false), (54, 10, false, false), (80, 25, false, true)] {
+            let mut c = Canvas::new(w, h); b.draw(&mut c, t); c.flush(&mut sent);
+            assert_eq!((sent.contains(LOGO_DRAWINGS), sent.contains("\x1bP1;24;1;16;1;2;32;1{ @") && !logo), (logo, icon), "{w}x{h}");
+        }
+        b.set_look(Look::Own, false); let mut c = Canvas::new(54, 11); b.draw(&mut c, t); assert!(screen(&c).contains('\u{ea00}') && screen(&c).contains("AGPL-3.0"));
         // Every row can be reached in the smallest window.
         let mut small = Canvas::new(MIN_WIDTH, MIN_HEIGHT);
         for i in (0..ITEMS.len()).rev() {

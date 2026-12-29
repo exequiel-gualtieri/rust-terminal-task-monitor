@@ -191,14 +191,10 @@ fn keys_mouse_resize_settings_and_ctrl_c() {
     std::fs::copy(std::env::var("TASKMON_EXE").unwrap_or_else(|_| env!("CARGO_BIN_EXE_dotop").into()), &exe).unwrap();
     let saved = |text: &str| std::fs::read_to_string(&file).is_ok_and(|s| s.contains(text));
 
-    // The settings of the versions called taskmon are kept, and their file stays.
-    let old = folder.join("taskmon.ini");
-    std::fs::write(&old, "units = bits\n").unwrap();
     let s = Session::start(&exe);
     s.resize(110, 32);
     s.wait("first sample", |r| header(r).is_some_and(|(_, h)| !h.contains("PROCESS (0)")));
 
-    assert!(saved("units = bits") && std::fs::read_to_string(&old).is_ok_and(|s| s == "units = bits\n"), "settings of taskmon");
     let used = s.font();
     s.key(0x4d, b'm'.into(), 0);
     s.wait("M sorts by RAM", |r| header(r).is_some_and(|(_, h)| h.contains("RAM MiB ▼")));
@@ -255,8 +251,13 @@ fn keys_mouse_resize_settings_and_ctrl_c() {
     drop(s);
     assert!(saved("language = es"), "the last change was not saved on exit");
 
+    // Up to 0.9.0 the program was called taskmon: those settings are taken, and their file stays as it was.
+    let old = folder.join("taskmon.ini");
+    std::fs::rename(&file, &old).unwrap();
+    let before = std::fs::read(&old).unwrap();
     let s = Session::start(&exe);
-    s.wait("the second start uses the file", |r| r.iter().any(|r| r.contains("PROCESO (")));
+    s.wait("the second start uses the file, also with the old name", |r| r.iter().any(|r| r.contains("PROCESO (")));
+    assert!(saved("language = es") && std::fs::read(&old).is_ok_and(|now| now == before), "the settings of taskmon");
     // SAFETY: this process ignores the signal it is about to send to its own console.
     unsafe { SetConsoleCtrlHandler(std::ptr::null(), 1); assert_ne!(GenerateConsoleCtrlEvent(0, 0), 0); }
     s.assert_clean_exit("Ctrl+C as a signal");

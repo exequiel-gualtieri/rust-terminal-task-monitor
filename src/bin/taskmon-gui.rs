@@ -371,7 +371,7 @@ fn create_controls(hwnd:H,instance:H,dpi:i32,font:H)->Result<Controls,()>{
     Ok(c)
 }
 pub fn show_error(){
-    let (text,title)=(wide("The monitor could not start. No process was changed."),wide("Rust Terminal Task Monitor"));
+    let (text,title)=(wide("The monitor could not start. No process was changed."),wide("dotop"));
     // SAFETY: simple modal message with live terminated strings; no private data.
     unsafe{MessageBoxW(null_mut(),text.as_ptr(),title.as_ptr(),0x10);}
 }
@@ -381,7 +381,7 @@ impl Drop for EndNotice{
     fn drop(&mut self){unsafe{PostMessageW(self.0 as H,WM_SAMPLER_ENDED,0,0);}}
 }
 pub fn run()->Result<(),()>{
-    let (name,title)=(wide("TaskmonWindow"),wide("Rust Terminal Task Monitor · Read-only"));
+    let (name,title)=(wide("TaskmonWindow"),wide("dotop · Read-only"));
     // SAFETY: documented common controls initialization, self-module instance, system cursor/brush.
     let instance=unsafe{GetModuleHandleW(std::ptr::null())};
     if instance.is_null(){return Err(())}

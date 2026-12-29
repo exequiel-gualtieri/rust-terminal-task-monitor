@@ -17,6 +17,9 @@ const MAX_CELLS: usize = 4096;
 /// Sets of drawn characters, from small to large, and the graphs that can use them.
 const SIZES: usize = 3;
 const GLYPHS: usize = 64;
+/// Cells that a module draws dot by dot, and how many of them a character can take in each direction.
+const MAX_TILES: usize = 128;
+const FIGURE: usize = 6;
 /// What fits in the detailed view of a module.
 const MAX_CHARTS: usize = 4;
 const MAX_FACTS: usize = 32;
@@ -69,6 +72,9 @@ impl Glyph {
     pub fn height(&self) -> usize { if self.text.is_empty() { (self.rows.len() + 2).div_ceil(2) } else { self.text.len() } }
 }
 
+/// A cell drawn dot by dot: 16 for each row, the left one in the highest bit.
+pub type Tile = [u16; 32];
+
 /// Everything a module has said so far.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Output {
@@ -94,7 +100,12 @@ pub struct Output {
     /// Drawings for the large values, by size, and the graphs that show them.
     pub glyphs: [HashMap<char, Glyph>; SIZES],
     pub ascii: [HashMap<char, Glyph>; SIZES],
+    /// Cells for the large values, by name, and which of them make each character, by rows.
+    pub tiles: Vec<(String, Tile)>,
+    pub figures: [HashMap<char, Vec<Vec<Option<usize>>>>; SIZES],
     pub large: Vec<String>,
+    /// Light behind the large values, up to 100. 0: none.
+    pub glow: u8,
     /// Detailed view, like the one of the CPU. Without any of these there is none.
     pub charts: Vec<Option<Chart>>,
     pub facts: Vec<Option<(String, String)>>,
@@ -216,6 +227,8 @@ impl Output {
                 if !matches!(key, "cpu" | "gpu" | "ram") { return false; }
                 if text.is_empty() { self.details.remove(key); } else { self.details.insert(key.into(), clean(text, 24)); }
             }
+            "tile" => return self.read_tile(rest).is_some(),
+            "figure" => return self.read_figure(rest).is_some(),
             "glyph" => return self.read_glyph(rest).is_some(),
             "ascii" => return self.read_ascii(rest).is_some(),
             "large" => {
@@ -223,6 +236,7 @@ impl Output {
                 if places.iter().any(|p| !PLACES.contains(&p.as_str())) { return false; }
                 self.large = places;
             }
+            "glow" => { let Some(n) = rest.parse().ok().filter(|n| *n <= 100) else { return false }; self.glow = n; }
             "chart" => return self.read_chart(rest).is_some(),
             "trend" => {
                 let Some((slot, values)) = rest.split_once(' ') else { return false };
@@ -284,6 +298,31 @@ impl Output {
         if self.data.len() <= slot { self.data.resize(slot + 1, None); }
         self.data[slot] = datum;
         self.readings += 1;
+        Some(())
+    }
+    /// "name rows", with 128 hexadecimal digits: four for each row, from the top.
+    fn read_tile(&mut self, text: &str) -> Option<()> {
+        let (name, hex) = text.split_once(' ').filter(|(n, h)| valid_id(n) && h.len() == 128 && h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        let mut tile = [0; 32];
+        for (i, row) in tile.iter_mut().enumerate() { *row = u16::from_str_radix(&hex[i * 4..i * 4 + 4], 16).ok()?; }
+        match self.tiles.iter_mut().find(|t| t.0 == name) {
+            Some(old) => old.1 = tile,
+            None => if self.tiles.len() < MAX_TILES { self.tiles.push((name.into(), tile)); }
+        }
+        Some(())
+    }
+    /// "size character name,name,-/name,-,name": cells already sent, or `-` for an empty one. All the rows have the same width.
+    fn read_figure(&mut self, text: &str) -> Option<()> {
+        let (size, text) = text.split_once(' ')?;
+        let size = size.parse::<usize>().ok().filter(|n| *n < SIZES)?;
+        let (name, rest) = text.split_once(' ')?;
+        let mut name = name.chars();
+        let (ch, None) = (name.next()?, name.next()) else { return None };
+        let cell = |n: &str| if n == "-" { Some(None) } else { self.tiles.iter().position(|t| t.0 == n).map(Some) };
+        let rows: Vec<Vec<_>> = rest.split('/').map(|r| r.split(',').map(cell).collect::<Option<_>>()).collect::<Option<_>>()?;
+        if rows.len() > FIGURE || !(1..=FIGURE).contains(&rows[0].len()) || rows.iter().any(|r| r.len() != rows[0].len()) { return None; }
+        let set = &mut self.figures[size];
+        if set.len() < GLYPHS || set.contains_key(&ch) { set.insert(ch, rows); }
         Some(())
     }
     /// "size character row/row/row", with `#` for each dot and `.` for each gap.
@@ -429,6 +468,11 @@ mod tests {
         assert!(o.read("symbol \u{e908}") && o.symbol == Some(Icon::Char('\u{e908}')) && !o.read("symbol ab") && !o.read("symbol \u{26a1}") && !o.read("symbol @A") && o.read("symbol @cat") && o.symbol == Some(Icon::Drawing("cat".into())));
         assert!(o.read(&format!("drawing cat {}", "800001".repeat(24))) && o.drawings["cat"][..5] == [0, 0, 0, 0, 0x8000_0100] && o.drawings["cat"][27] == 0x8000_0100 && o.drawings["cat"][28] == 0);
         assert!(o.read(&format!("drawing cat 801{}", "000".repeat(11))) && o.drawings["cat"][4..7] == [0xc000_0300, 0xc000_0300, 0]);
+        let tile = "0001".repeat(31) + "8000";
+        assert!(o.read(&format!("tile a {tile}")) && o.read("figure 1 7 a,-/-,a") && (o.tiles[0].1[0], o.tiles[0].1[31]) == (1, 0x8000));
+        assert_eq!(o.figures[1][&'7'], [[Some(0), None], [None, Some(0)]]);
+        assert!(o.read("glow 40") && o.glow == 40);
+        for bad in ["glow", "glow 101", "glow -1", "tile a", "tile a 12", &format!("tile A {tile}"), &format!("tile a {tile}0"), "figure 0 7", "figure 7 a", "figure 3 7 a", "figure 0 7 b", "figure 0 77 a", "figure 0 7 a,a/a", "figure 0 7 a,a,a,a,a,a,a", "figure 0 7 a/a/a/a/a/a/a"] { assert!(!o.read(bad), "{bad}"); }
         for bad in ["drawing cat", "drawing cat 12", "drawing Cat 000000000000000000000000000000000000", "drawing cat 00000000000000000000000000000000000g"] { assert!(!o.read(bad), "{bad}"); }
         assert!(o.read("corners ╭ ╮ ╰ ╯") && o.corners == Some(['╭', '╮', '╰', '╯']) && !o.read("corners ╭") && !o.read("corners a b c d") && o.read("corners") && o.corners.is_none());
         assert_eq!((&o.icons["cpu"], &o.icons["exe:my app.exe"]), (&Icon::Char('\u{f2db}'), &Icon::Char('\u{e745}')));

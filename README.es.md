@@ -2,7 +2,7 @@
 
 <img src="docs/logo.svg" alt="dotop" width="420">
 
-### Rust Terminal Task Monitor
+### Monitor de tareas para la terminal, hecho con Rust
 
 **Mira qué está haciendo tu PC.** Un monitor de procesos animado para la terminal de Windows, con gráficas en braille, bloques y ASCII.
 
@@ -48,7 +48,7 @@ Para compilarlo necesitas [Rust](https://rustup.rs) 1.82 o posterior. Clona con 
 `--smooth` mantiene siempre 30 fotogramas por segundo, con cerca del doble de CPU. El resto de opciones, con `--help`.
 
 ### Módulos
-Los módulos añaden cosas al panel: actividad de disco, red y NPU, porcentajes grandes sobre los gráficos, un monitor de batería y lo que venga después. El programa funciona igual sin ellos y no conoce ninguno de antemano. En Ajustes (`S`), elige *Módulos disponibles* y después el que quieras.
+Los módulos añaden cosas al panel: actividad de disco, red y NPU, porcentajes grandes sobre los gráficos, un monitor de batería y lo que venga después. El programa funciona igual sin ellos y no conoce ninguno de antemano. En Ajustes (`S`), elige *Módulos disponibles* y después el que quieras. Cada uno tiene un interruptor, y una papelera que pregunta antes de quitarlo (es lo mismo que `X` dos veces).
 
 Cada módulo es un programa aparte, de [su propio repositorio](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules), que es un submódulo Git de este (`modules-src`). Antes de instalarlo, dotop comprueba la firma de su ficha y el SHA-256 del archivo, y vuelve a comprobar el archivo cada vez que lo arranca. Los módulos funcionan sin permisos de administrador y se detienen al desactivarlos. Si uno falla, solo se detiene ese. Nada se descarga ni se actualiza por su cuenta.
 

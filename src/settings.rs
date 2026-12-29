@@ -80,7 +80,7 @@ impl Settings {
     /// Contents of dotop.ini, with what it keeps for the modules.
     pub fn text(&self, extras: &Extras) -> String {
         let mut lines = vec![
-            "# Rust Terminal Task Monitor settings. Press S in the program to change them there.".to_string(),
+            "# dotop settings. Press S in the program to change them there.".to_string(),
             "# Changes made here apply the next time it starts. Delete this file to go back to the defaults.".into(),
             String::new(),
             "# en, es".into(), format!("language = {}", name(&LANGS, self.lang)),

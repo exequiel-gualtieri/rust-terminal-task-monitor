@@ -228,7 +228,7 @@ fn keys_mouse_resize_settings_and_ctrl_c() {
         s.resize(columns, lines);
         let now = s.info().window;
         let (width, height) = ((now.right - now.left + 1) as usize, (now.bottom - now.top + 1) as usize);
-        s.wait("the panel follows the new size", |r| r.len() == height && r[0].contains("RUST TERMINAL TASK MONITOR")
+        s.wait("the panel follows the new size", |r| r.len() == height && r[0].contains("dotop")
             && r[height - 1].contains("move") && header(r).is_some_and(|(_, h)| h.contains("RAM MiB") && h.trim_end().chars().count() + 4 > width));
     }
     assert!(saved("colors = night") && saved("language = en"), "the settings file was not created with the defaults");
@@ -276,7 +276,7 @@ fn keys_mouse_resize_settings_and_ctrl_c() {
     wait_children(pid, 1);
     let settings = |s: &Session| { s.key(0x53, b's'.into(), 0); for _ in 0..9 { s.key(0x28, 0, 0x100); } };
     settings(&s);
-    s.wait("the module is in the settings", |r| r.iter().any(|l| l.contains("Hello (local)") && l.contains("On")) && r.iter().any(|l| l.contains("Say hello")));
+    s.wait("the module is in the settings", |r| r.iter().any(|l| l.contains("Hello (local)")) && r.iter().any(|l| l.contains("Say hello")));
     s.wait("its setting is one more of the program", |r| r.iter().any(|l| l.contains("Speed") && l.contains("Slow")));
     s.key(0x27, 0, 0x100);
     s.wait("its setting changes", |r| r.iter().any(|l| l.contains("Speed") && l.contains("Fast")));

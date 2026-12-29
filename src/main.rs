@@ -275,7 +275,7 @@ fn render(s:&model::Snapshot,gpu:Option<&model::GpuSample>,out:&mut impl std::io
     let percent=|v:Option<f64>| v.map(|x|format!("{x:.1}%")).unwrap_or_else(||"N/A".into());
     let mem=s.memory.map(|(used,total)|format!("{:.1}/{:.1} GiB",used as f64/1073741824.0,total as f64/1073741824.0)).unwrap_or_else(||"N/A".into());
     let missing=s.rows.iter().filter(|x|x.ram.is_none()||!x.cpu_readable).count();
-    writeln!(out,"\n=== Rust Terminal Task Monitor | LOCAL | READ-ONLY ===")?;
+    writeln!(out,"\n=== dotop | LOCAL | READ-ONLY ===")?;
     writeln!(out,"Sample {}  CPU: {} | GPU: {} | RAM: {} | Capture: {:.1} ms",s.sequence,percent(s.cpu),percent(gpu.and_then(|g|g.total)),mem,s.sample_ms)?;
     writeln!(out,"Processes: {}{} | Unavailable metrics: {}{}",
         s.rows.len(),if s.truncated{" (limit reached)"}else{""},missing,

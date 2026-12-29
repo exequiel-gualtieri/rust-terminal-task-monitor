@@ -1,6 +1,6 @@
 //! Terminal panel: state, animation and drawing. Never touches Windows; it only produces ANSI text.
 use crate::model::{GpuSample, Snapshot};
-use crate::module_api::{Cells, Chart, Datum, Glyph, Dots, Graph, Highlight, Icon, Listing, Mark, Request, Status, View, GROUP};
+use crate::module_api::{Cells, Chart, Datum, Glyph, Dots, Graph, Highlight, Icon, Listing, Mark, Request, Status, Tile, View, GROUP};
 use crate::settings::{Colors, Drawing, Item, Lang, Settings, Units, GRAPH_TIMES, ITEMS};
 use std::cmp::Ordering;
 use std::collections::{HashMap, VecDeque};
@@ -60,7 +60,9 @@ const CPU_HISTORY: usize = 600;
 const SCROLL_HOLD: Duration = Duration::from_millis(1500);
 /// Bits of a braille cell: each side, from the bottom up.
 const DOTS: [[u32; 4]; 2] = [[0x40, 0x04, 0x02, 0x01], [0x80, 0x20, 0x10, 0x08]];
-const PROGRAM: &str = "RUST TERMINAL TASK MONITOR";
+const PROGRAM: &str = "dotop";
+/// Narrowest window with a note after the name.
+const NOTE: usize = 70;
 const SEARCH_MAX: usize = 24;
 /// Width of the small graph of a module when it only has one line.
 const SPARK: usize = 8;
@@ -71,6 +73,8 @@ const MODULE_GRAPH: usize = 20;
 const MODULE_DELAY: f64 = 1.5;
 /// Narrowest box of a module.
 const BOX: usize = 30;
+/// How long the question before removing a module waits for an answer.
+const ASKING: Duration = Duration::from_secs(5);
 /// Large values change four times per second: with every frame they could not be read.
 const LARGE_PERIOD: Duration = Duration::from_millis(250);
 const FRESH_SECS: f64 = 3.0;
@@ -190,12 +194,22 @@ impl Canvas {
         self.text(right.saturating_sub(n), y, n, s, fg);
     }
     /// Changes what the window has in memory for its characters. An icon takes two: its own and the space after it.
-    fn from_memory(&mut self, places: &mut Places, drawings: &[(String, String, Dots)]) {
+    fn from_memory(&mut self, places: &mut Places, drawings: &[(String, String, Dots)], tiles: &[(String, usize, Tile)]) {
         let mut before = std::mem::take(&mut self.before);
         let line = Self::near(self.theme.text);
+        // Large values change all the time: while there is one, all the cells of its size keep their place, before any icon.
+        let tile = |ch: char| (ch as u32).checked_sub(FIRST_TILE).map(|n| n as usize).filter(|n| *n < tiles.len());
+        let set = |t: &(String, usize, Tile)| (t.0.clone(), t.1);
+        let shown: Vec<(String, usize)> = self.cells.iter().filter_map(|c| tile(c.ch)).fold(Vec::new(), |mut all, n| { if !all.iter().any(|(id, size)| *id == tiles[n].0 && *size == tiles[n].1) { all.push(set(&tiles[n])); } all });
+        let mut codes = vec![None; tiles.len().div_ceil(2)];
+        for (i, two) in tiles.chunks(2).enumerate().filter(|(_, two)| two.iter().any(|t| shown.contains(&set(t)))) {
+            let dots = std::array::from_fn(|y| u32::from(two[0].2[y]) << 16 | two.get(1).map_or(0, |t| u32::from(t.2[y])));
+            codes[i] = char::from_u32(FIRST_TILE + i as u32 * 2).and_then(|key| places.find(key, Some(dots), &mut before));
+        }
         for i in 0..self.cells.len() {
             let Cell { ch, fg, .. } = self.cells[i];
             let of = |n: u32| char::from_u32(n).unwrap_or(' ');
+            if let Some(n) = tile(ch) { self.cells[i].ch = codes[n / 2].map_or(' ', |code| of(code + n as u32 % 2)); continue; }
             // The line of a trend has its color and shapes that do not fit: all of it stays as it is.
             if let '\u{2800}'..='\u{28ff}' = ch { if fg == line || !self.memory { continue; } if let Some(n) = filled(ch as u32 - 0x2800) { self.cells[i].ch = of(MEMORY + n); } }
             else if (FIRST_DRAWING..=LAST_DRAWING).contains(&ch) || self.memory && ICONS.contains(&ch) {
@@ -307,6 +321,16 @@ const LOGO_DRAWINGS: &str = include_str!("../fonts/logo-terminal.txt");
 /// The drawings of the modules, in the cells of a frame. The window never sees these codes.
 const FIRST_DRAWING: char = '\u{f0000}';
 const LAST_DRAWING: char = '\u{f0fff}';
+/// The same for the cells of their large values. Two of them take the place of one icon.
+const FIRST_TILE: u32 = 0xf1000;
+/// Controls of the settings, for the windows that keep drawings (tools/make-controls.py). Each one has two of those cells,
+/// or three, before the ones of the modules.
+const CONTROLS: &str = include_str!("../fonts/controls.txt");
+#[derive(Clone, Copy)]
+enum Control { On, Off, Download, Trash, Arrows }
+fn controls() -> Vec<(String, usize, Tile)> {
+    CONTROLS.lines().enumerate().map(|(i, hex)| (String::new(), if i < 6 { 0 } else { i / 2 }, std::array::from_fn(|y| hex.get(y * 4..y * 4 + 4).and_then(|row| u16::from_str_radix(row, 16).ok()).unwrap_or(0)))).collect()
+}
 /// The window has 96 places, and an icon takes two. They are shared by what is on the screen: a drawing that is not there
 /// gives its place to another one. With `Look::Memory` the first 24 and the last ones are for the graphs, and our icons
 /// start in the others. In the rest, our icons are in the font and all the places are for the modules.
@@ -471,12 +495,16 @@ pub struct App {
     pub storage: Storage,
     /// Row chosen in the settings panel, if it is open.
     editing: Option<usize>,
+    /// Module that is asked about before removing it, and since when; and the same when the last key or click arrived.
+    removing: Option<(String, Instant)>, asked: Option<(String, Instant)>,
     fine: bool,
     pub look: Look,
     /// The window keeps drawings in its memory. Always with `Look::Memory`.
     pub keeps: bool,
     places: Option<Places>,
-    drawings: Vec<(String, String, Dots)>, small: bool,
+    drawings: Vec<(String, String, Dots)>,
+    /// Cells of the controls and for the large values, by module and in its order, with the smallest size that uses each one.
+    tiles: Vec<(String, usize, Tile)>, small: bool,
     epoch: Option<Instant>,
     pub stopped: bool,
     layout: Layout,
@@ -505,7 +533,7 @@ impl App {
             target_cpu: 0.0, target_gpu: 0.0, target_ram: 0.0, shown_cpu: 0.0, shown_gpu: 0.0, shown_ram: 0.0, cpu_ceiling: 20.0, gpu_ceiling: 20.0, memory: None, sequence: 0, sample_ms: 0.0, partial: 0, truncated: false, incomplete: false,
             last_sample: None, sort: Sort::Cpu, descending: true, selected: None, top: 0, shown_top: 0.0,
             last_scroll: None, paused: None, graph_clock: None,
-            settings, theme: String::new(), column: None, changes: Vec::new(), storage: Storage::None, editing: None, fine, look: Look::Plain, keeps: false, places: None, drawings: Vec::new(), small: false, epoch: None, stopped: false, layout: Layout::default(), last_tick: None, modules: None, levels: HashMap::new(), graphs: HashMap::new(), cpu_mhz: None, view: None, view_areas: Vec::new(), large: HashMap::new(), listing: Listing::Idle, requests: Vec::new(), cpu_detail_enabled:false,cpu_detail_open:false,cpu_detail:None,cpu_histories:Vec::new(),cpu_page:0 }
+            settings, theme: String::new(), column: None, changes: Vec::new(), storage: Storage::None, editing: None, removing: None, asked: None, fine, look: Look::Plain, keeps: false, places: None, drawings: Vec::new(), tiles: controls(), small: false, epoch: None, stopped: false, layout: Layout::default(), last_tick: None, modules: None, levels: HashMap::new(), graphs: HashMap::new(), cpu_mhz: None, view: None, view_areas: Vec::new(), large: HashMap::new(), listing: Listing::Idle, requests: Vec::new(), cpu_detail_enabled:false,cpu_detail_open:false,cpu_detail:None,cpu_histories:Vec::new(),cpu_page:0 }
     }
 
     pub fn ingest(&mut self, s: Snapshot, now: Instant) {
@@ -594,6 +622,15 @@ impl App {
                 match self.drawings.iter_mut().find(|d| d.0 == m.card.id && d.1 == *name) {
                     Some(d) => d.2 = *dots,
                     None => if self.drawings.len() <= LAST_DRAWING as usize - FIRST_DRAWING as usize { self.drawings.push((m.card.id.clone(), name.clone(), *dots)); }
+                }
+            }
+        }
+        for m in modules.iter().filter(|m| m.status == Status::On) {
+            for (i, (_, dots)) in m.output.tiles.iter().enumerate() {
+                let size = m.output.figures.iter().position(|set| set.values().flatten().flatten().any(|n| *n == Some(i))).unwrap_or(usize::MAX);
+                match self.tiles.iter_mut().filter(|t| t.0 == m.card.id).nth(i) {
+                    Some(t) => (t.1, t.2) = (size, *dots),
+                    None => self.tiles.push((m.card.id.clone(), size, *dots)),
                 }
             }
         }
@@ -738,10 +775,23 @@ impl App {
     fn removable(&self, row: Option<&DrawerRow>) -> bool {
         matches!(row, Some(DrawerRow::Module(m)) if !self.modules()[*m].local && matches!(self.modules()[*m].status, Status::On | Status::Off | Status::Invalid))
     }
-    fn remove_setting(&mut self, i: usize) {
+    /// The cells of a control, or None if the window cannot keep them.
+    fn control(&self, which: Control) -> Option<Vec<char>> {
+        if !self.keeps || self.style() == Style::Ascii { return None; }
+        let cells: &[u32] = match which { Control::On => &[0, 1, 2], Control::Off => &[4, 5, 3], Control::Download => &[6, 7], Control::Trash => &[8, 9], Control::Arrows => &[10, 11] };
+        cells.iter().map(|n| char::from_u32(FIRST_TILE + n)).collect()
+    }
+    /// Where the row of a module is clicked to remove it, from the start of its value.
+    fn trash_area(&self) -> std::ops::Range<usize> { if self.control(Control::Trash).is_some() { 16..20 } else { 15..23 } }
+    fn remove_setting(&mut self, i: usize, now: Instant) {
         let rows = self.drawer_rows();
         if !self.removable(rows.get(i)) { return; }
-        if let DrawerRow::Module(m) = rows[i] { self.requests.push(Request::Remove(self.modules()[m].card.id.clone())); }
+        if let DrawerRow::Module(m) = rows[i] {
+            let id = self.modules()[m].card.id.clone();
+            // The first time it only asks. Any other key or click is a no, and so is waiting.
+            if self.asked.as_ref().is_some_and(|(asked, at)| *asked == id && now.saturating_duration_since(*at) < ASKING) { self.requests.push(Request::Remove(id)); }
+            else { self.removing = Some((id, now)); }
+        }
     }
     fn changed(&mut self, item: Item) {
         if !self.changes.contains(&item) { self.changes.push(item); }
@@ -847,6 +897,7 @@ impl App {
 
     /// Returns false when it is time to quit.
     pub fn handle(&mut self, input: Input, now: Instant) -> bool {
+        self.asked = self.removing.take();
         if self.cpu_detail_open(){
             match input{
                 Input::Quit|Input::Char('q'|'Q')=>return false,
@@ -887,7 +938,7 @@ impl App {
             }
             Input::Char('f' | 'F' | '/') => { self.editing = None; self.typing = true; }
             Input::Char('i' | 'I') if self.editing.is_none()=>self.toggle_cpu_detail(),
-            Input::Delete | Input::Char('x' | 'X') if self.editing.is_some()=>self.remove_setting(self.editing.unwrap()),
+            Input::Delete | Input::Char('x' | 'X') if self.editing.is_some()=>self.remove_setting(self.editing.unwrap(), now),
             Input::Delete | Input::Backspace => {}
             Input::Char(' ') if self.editing.is_some()=>self.activate_setting(self.editing.unwrap(),true),
             Input::Char('s' | 'S') => self.editing = if self.editing.is_none() { Some(0) } else { None },
@@ -926,7 +977,7 @@ impl App {
                         if self.drawer_rows().get(i).is_some_and(|r|r.selectable()){
                             self.editing=Some(i);
                             if matches!(self.drawer_rows().get(i),Some(DrawerRow::List)) || x>=l.set.value_x {
-                                if self.removable(self.drawer_rows().get(i))&&(l.set.value_x+15..l.set.value_x+23).contains(&x) {self.remove_setting(i);}
+                                if self.removable(self.drawer_rows().get(i))&&self.trash_area().contains(&(x-l.set.value_x)) {self.remove_setting(i, now);}
                                 else{self.activate_setting(i,x>l.set.value_x+1);}
                             }
                         }
@@ -989,16 +1040,17 @@ impl App {
         #[cfg(not(any(windows, test)))]
         let _ = before;
         if self.small { return; }
-        if !c.memory && (!self.keeps || self.drawings.is_empty()) { return; }
+        if !self.keeps { return; }
         let look = self.look;
         let places = self.places.get_or_insert_with(|| Places::new(look));
         places.frame += 1;
-        c.from_memory(places, &self.drawings);
+        c.from_memory(places, &self.drawings, &self.tiles);
     }
     /// What this window can draw, once it has been asked. It starts with an empty memory.
     pub fn set_look(&mut self, look: Look, keeps: bool) { (self.look, self.keeps, self.places) = (look, keeps || look == Look::Memory, None); }
     fn paint(&mut self, c: &mut Canvas, now: Instant) {
         self.tick(now);
+        if self.removing.as_ref().is_some_and(|(_, at)| now.saturating_duration_since(*at) >= ASKING) { self.removing = None; }
         c.theme = self.module_theme(&self.theme).map_or_else(|| theme(self.settings.colors), Theme::from);
         let drawn = self.style() != Style::Ascii && self.look != Look::Plain;
         c.own_dots = self.look == Look::Symbols;
@@ -1170,19 +1222,33 @@ impl App {
     }
     /// The value in the largest characters that fit in a panel, or None. All the panels give the same width, to match.
     fn large(&self, place: &str, value: &str, (w, h): (usize, usize)) -> Option<Large> {
-        let output = &self.large_for(place)?.output;
-        let sets = if self.style() == Style::Ascii { &output.ascii } else { &output.glyphs };
+        // While there is no reading yet, the dots of the wait stay in the title.
+        let module = self.large_for(place).filter(|_| value.contains(|ch: char| ch.is_ascii_digit()))?;
+        let output = &module.output;
+        let ascii = self.style() == Style::Ascii;
+        let sets = if ascii { &output.ascii } else { &output.glyphs };
         let digits = value.chars().take_while(char::is_ascii_digit).count();
         let pad = |n: usize| "0".repeat(n.saturating_sub(digits)) + value;
-        sets.iter().rev().find_map(|set| {
-            let width = |text: &str| text.chars().map(|ch| set.get(&ch).map(|g| g.width + 1)).sum::<Option<usize>>();
-            let glyphs: Vec<Glyph> = value.chars().map(|ch| set.get(&ch).cloned()).collect::<Option<_>>()?;
+        // Every digit has to be drawn. Any other character can be ordinary text, on the last line.
+        let text = |ch: char| (!ch.is_ascii_digit()).then(|| Glyph { width: 1, text: vec![vec![ch]], ..Glyph::default() });
+        // Cells in full detail, if the window can keep them.
+        let cell = |n: usize| self.tiles.iter().enumerate().filter(|(_, t)| t.0 == module.card.id).nth(n).and_then(|(i, _)| char::from_u32(FIRST_TILE + i as u32));
+        let figure = |set: &HashMap<char, Vec<Vec<Option<usize>>>>, ch: char| set.get(&ch).map(|rows| Glyph { width: rows[0].len(), text: rows.iter().map(|r| r.iter().map(|n| n.and_then(cell).unwrap_or(' ')).collect()).collect(), ..Glyph::default() }).or_else(|| text(ch));
+        let fit = |of: &dyn Fn(char) -> Option<Glyph>, gap: usize, room: usize| {
+            let width = |text: &str| text.chars().map(|ch| of(ch).map(|g| g.width + gap)).sum::<Option<usize>>();
+            let glyphs: Vec<Glyph> = value.chars().map(of).collect::<Option<_>>()?;
             let rows = glyphs.iter().map(Glyph::height).max()?;
             // The size is chosen with room for three digits and the box has it for two, so they rarely change with the load.
             // At least two rows of the graph are left below.
-            let own = width(&pad(2))?;
-            (width(&pad(3))? + 4 <= w * 4 / 5 && rows + 6 <= h).then(|| Large { width: own, lead: (own - width(value).unwrap_or(own)) / 2, rows, glyphs })
-        })
+            let own = width(&pad(2))? + 1 - gap;
+            // Cells fill their line, so they get a blank one below the title, if the graph can give it.
+            let rows = rows + usize::from(gap == 0 && rows + 7 <= h);
+            // The value goes on the right: the decimals and the sign stay in their place when another digit comes or goes.
+            (width(&pad(3))? + 5 - gap <= room && rows + 6 <= h).then(|| Large { glow: if ascii { 0 } else { output.glow }, width: own, lead: (own + gap - 1).saturating_sub(width(value).unwrap_or(own)), gap, rows, glyphs })
+        };
+        // The larger ones are there because somebody asks for them: they can take almost the whole width.
+        output.figures.iter().enumerate().rev().filter(|(_, set)| !ascii && self.keeps && !set.is_empty()).find_map(|(size, set)| fit(&|ch| figure(set, ch), 0, if size > 0 { w } else { w * 4 / 5 }))
+            .or_else(|| sets.iter().rev().filter(|set| !set.is_empty()).find_map(|set| fit(&|ch| set.get(&ch).cloned().or_else(|| text(ch)), 1, w * 4 / 5)))
     }
 
     /// The module whose detailed view is open. If it is turned off, the view closes.
@@ -1468,8 +1534,8 @@ impl App {
         let w = c.width;
         let ascii = self.style() == Style::Ascii;
         let note = self.tr("read-only", "solo lectura");
-        if c.label.is_some() { if w >= 90 { c.pair(0, 0, (PROGRAM, note), 2, th.accent); } else { c.block(0, 0, w, PROGRAM, th.accent, true); } }
-        else { c.text(1, 0, w, PROGRAM, th.text); if w >= 90 { c.text(28, 0, w, note, th.muted); } }
+        if c.label.is_some() { if w >= NOTE { c.pair(0, 0, (PROGRAM, note), 2, th.accent); } else { c.block(0, 0, w, PROGRAM, th.accent, true); } }
+        else { c.text(1, 0, w, PROGRAM, th.text); if w >= NOTE { c.text(8, 0, w, note, th.muted); } }
         let (label, color) = if self.stopped { (self.tr("SAMPLING STOPPED", "CAPTURA DETENIDA").to_string(), th.cpu[2]) }
         else if self.paused.is_some() { (self.tr("PAUSED", "EN PAUSA").to_string(), th.cpu[1]) }
         else {
@@ -1673,7 +1739,7 @@ impl App {
         self.small = true;
         let (th, w, h) = (c.theme, c.width, c.height);
         c.fill(0, 0, w, h, th.bg);
-        let about = [("Rust Terminal Task Monitor".to_string(), th.text), (format!("{} | AGPL-3.0 | \u{a9} 2026 Exequiel Gualtieri", env!("CARGO_PKG_VERSION")), th.muted),
+        let about = [(self.tr("dotop, task monitor for the terminal", "dotop, monitor de tareas para la terminal").to_string(), th.text), (format!("{} | AGPL-3.0 | \u{a9} 2026 Exequiel Gualtieri", env!("CARGO_PKG_VERSION")), th.muted),
             ("rust-terminal-task-monitor.netlify.app".to_string(), th.muted)];
         let first = match self.look { _ if self.style() != Style::Fine => None, Look::Own => Some(LOGO_FONT), Look::Memory => Some(MEMORY_ICONS), _ => None };
         let (logo_w, logo_h) = (if first.is_some() { 28 } else { LOGO[0].len() }, LOGO.len().div_ceil(2));
@@ -1726,7 +1792,11 @@ impl App {
         let rows=self.drawer_rows();
         let total=rows.len();
         let lines=lines.saturating_sub(gap);
-        let room = if lines > total { lines - 1 } else { lines };
+        // What the chosen module is for goes in a box at the bottom. In a low window, in that last line.
+        let module = match rows[chosen.min(total - 1)] { DrawerRow::Module(m) | DrawerRow::Update(m) | DrawerRow::Option(m, _) | DrawerRow::Action(m, _) => Some(self.modules()[m].clone()), _ => None };
+        let about = module.map(|m| { let text = wrap(&self.own(&m.card.about), w.saturating_sub(6)); (m, text) }).filter(|(_, text)| lines >= text.len().max(3) + 2 + 8);
+        let boxed = about.as_ref().map_or(0, |(_, text)| text.len().max(3) + 2);
+        let room = if boxed > 0 { lines - boxed } else if lines > total { lines - 1 } else { lines };
         let step = if self.modules.is_none() && room >= total * 2 { 2 } else { 1 };
         let count = total.min(room / step);
         let first = (chosen + 1).saturating_sub(count);
@@ -1737,6 +1807,7 @@ impl App {
             if rows[line]==DrawerRow::Spacer {continue;}
             if rows[line]==DrawerRow::Header { c.tag(x + 1, y, w - 2, self.tr("MODULES", "MÓDULOS"), th.accent); continue; }
             let on = line == chosen;
+            let back = if on { th.selected } else { th.panel };
             if on { c.fill(x, y, w, 1, th.selected); }
             match rows[line] {
                 DrawerRow::List => {
@@ -1744,7 +1815,7 @@ impl App {
                         Listing::Idle => self.tr("Get list", "Ver lista"), Listing::Checking => self.tr("Checking...", "Consultando"),
                         Listing::Ready { .. } => self.tr("Refresh", "Actualizar"), Listing::Failed => self.tr("Retry", "Reintentar") };
                     c.text(x + 2, y, w.saturating_sub(15), self.tr("Available modules", "Módulos disponibles"), if on { th.text } else { th.muted });
-                    c.text_right(x + w - 2, y, 12, value, th.accent);
+                    c.text_right(x + w - 1, y, 12, value, th.accent);
                     continue;
                 }
                 DrawerRow::Update(m) => {
@@ -1792,18 +1863,45 @@ impl App {
                     Status::Invalid => self.tr("Reinstall", "Reinstalar").into(),
                     Status::Failed => self.tr("Error / retry", "Error / reintentar").into(),
                 };
-                (self.own(&m.card.name) + if m.local { " (local)" } else { "" }, value)
+                // The trash, and at the end a switch or a download. With words, where they cannot be drawn.
+                let right = value_x + FIELD;
+                let control = match m.status { Status::On => self.control(Control::On), Status::Off => self.control(Control::Off), Status::Available => self.control(Control::Download), _ => None };
+                let label = self.own(&m.card.name) + if m.local { " (local)" } else { "" };
+                c.text(x + 2, y, w - FIELD - 4, &label, if on { th.text } else { th.muted });
+                let removable = self.removable(rows.get(line));
+                let asking = self.removing.as_ref().is_some_and(|(id, _)| *id == m.card.id);
+                let drawn = self.control(Control::Trash).is_some();
+                if let Some(cells) = control {
+                    let color = if m.status == Status::Off { th.muted } else { th.accent };
+                    let long = cells.len();
+                    for (i, ch) in cells.into_iter().enumerate() { c.put(right - long + i, y, ch, color, back); }
+                } else if drawn { c.text_right(if removable { value_x + 16 } else { right }, y, 18, &value, th.text); }
+                else if !asking { c.text(value_x + 2, y, if removable { 13 } else { 18 }, &value, th.text); }
+                if asking {
+                    let ask = self.tr("Remove?", "¿Quitar?");
+                    if drawn { c.fill(value_x, y, 16, 1, back); c.text_right(value_x + 16, y, 8, ask, th.cpu[2]); } else { c.text(value_x + 2, y, 20, &format!("{ask}  {}", self.tr("X again", "X otra vez")), th.cpu[2]); }
+                }
+                if removable {
+                    if let Some(cells) = self.control(Control::Trash) {
+                        for (i, ch) in cells.into_iter().enumerate() { c.put(value_x + 17 + i, y, ch, if on || asking { th.cpu[2] } else { th.muted }, back); }
+                    } else { if !asking { c.text(value_x + 15, y, 8, self.tr("X Remove", "X Quitar"), th.accent); } }
+                }
+                continue;
                 }
             };
             c.text(x + 2, y, w - FIELD - 4, &label, if on { th.text } else { th.muted });
-            if self.removable(rows.get(line)){
-                c.text(value_x+2,y,13,&value,th.text);
-                c.text(value_x+15,y,8,self.tr("X Remove","X Quitar"),th.accent);
-            }else{
-                let pad=18usize.saturating_sub(value.chars().count())/2;
-                c.text(value_x+2+pad,y,18,&value,th.text);
-            }
-            for (dx, ch) in [(0, "<"), (FIELD - 1, ">")] { c.text(value_x + dx, y, 1, ch, if on { th.accent } else { th.muted }); }
+            let pad=18usize.saturating_sub(value.chars().count())/2;
+            c.text(value_x+2+pad,y,18,&value,th.text);
+            let arrows = self.control(Control::Arrows).unwrap_or(vec!['<', '>']);
+            for (dx, ch) in [(0, arrows[0]), (FIELD - 1, arrows[1])] { c.put(value_x + dx, y, ch, if on { th.accent } else { th.muted }, back); }
+        }
+        if let Some((m, text)) = about {
+            let (top, ascii) = (y + lines + 1 - boxed, self.style() == Style::Ascii);
+            frame(c, (x + 1, top), (w - 2, boxed), ascii);
+            c.tag(x + 3, top, w - 6, &self.with_icon(&format!("module:{}", m.card.id), &self.own(&m.card.name)), th.accent);
+            if !m.card.version.is_empty() { c.text_right(x + w - 3, top, 16, &format!(" {} ", m.card.version), th.muted); }
+            for (i, line) in text.iter().enumerate() { c.text(x + 3, top + 1 + i, w - 6, line, th.text); }
+            return;
         }
         if room < lines {
             // What the chosen module is for, in place of the note about the file.
@@ -1826,6 +1924,17 @@ impl App {
     }
 }
 
+/// Text in lines of up to `width` characters, without cutting words that fit in one.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= width => { line.push(' '); line.push_str(word); }
+            _ => lines.push(word.into()),
+        }
+    }
+    lines
+}
 /// The lines of cells that share them: left, right, top and bottom of each one.
 fn grid(c: &mut Canvas, cells: &[(usize, usize, usize, usize)], ascii: bool) {
     let (w, h) = (c.width, c.height);
@@ -1969,8 +2078,8 @@ fn draw_bar(c: &mut Canvas, x: usize, y: usize, w: usize, level: f64, color: imp
     }
 }
 
-/// A value ready to draw: its characters, the columns they take, the blank ones before and the lines.
-struct Large { glyphs: Vec<Glyph>, width: usize, lead: usize, rows: usize }
+/// A value ready to draw: its characters, the columns they take, the blank ones before and between, and the lines.
+struct Large { glow: u8, glyphs: Vec<Glyph>, width: usize, lead: usize, gap: usize, rows: usize }
 struct Panel<'a> { x: usize, y: usize, w: usize, h: usize, title: &'a str, large: Option<Large>, value: String, note: String, level: f64, ceiling: f64, colors: &'a [Rgb; 3] }
 impl Panel<'_> {
     fn draw(&self, c: &mut Canvas, history: &VecDeque<(Instant, f64)>, plot: Plot) {
@@ -1993,7 +2102,36 @@ impl Panel<'_> {
         draw_bar(c, x + 2, y + h - 2, w - 4, self.level / 100.0, |t| ramp(self.colors, t), th.panel, plot.style);
         let rows = h - 3;
         if plot.style == Style::Fine { self.draw_fine(c, history, plot, rows); } else { self.draw_blocks(c, history, plot, rows); }
-        if let Some(large) = &self.large { self.draw_large(c, large, color, plot.style); }
+        if let Some(large) = &self.large {
+            self.draw_large(c, large, color, plot.style);
+            if large.glow > 0 { self.draw_glow(c, large); }
+        }
+    }
+    /// Light behind a large value, over all that has the background of the panel. It comes from the place of the value and not
+    /// from its lines, and its color goes in steps: that way it is sent only when it can be seen to change.
+    fn draw_glow(&self, c: &mut Canvas, large: &Large) {
+        const REACH: usize = 7;
+        // Light that arrives at `at` from the places between `from` and `to`, up to 1.
+        let light = |at: f64, from: usize, to: usize| (from..to).map(|i| (-(i as f64 + 0.5 - at).powi(2) / 9.0).exp()).sum::<f64>() / 5.32;
+        let tall = large.glyphs.iter().map(Glyph::height).max().unwrap_or(0);
+        let wide: usize = large.glyphs.iter().map(|g| g.width + large.gap).sum();
+        // In columns, and in halves of a line, which are as high as a column is wide.
+        let (left, bottom) = (self.x + 2 + large.lead, self.y + 1 + large.rows);
+        let (right, top) = (left + wide, bottom - tall);
+        let (panel, level) = (Canvas::near(c.theme.panel), (self.level / 4.0).round() * 4.0);
+        let color = mix(c.theme.text, ramp(self.colors, level / 100.0), 0.85);
+        let across: Vec<f64> = (0..c.width).map(|x| light(x as f64 + 0.5, left, right)).collect();
+        for y in top.saturating_sub(REACH / 2).max(self.y)..(bottom + REACH / 2).min(self.y + self.h - 2) {
+            let [up, down] = [0, 1].map(|half| light((y * 2 + half) as f64 + 0.5, top * 2, bottom * 2) * 0.42 * f64::from(large.glow) / 100.0);
+            for x in left.saturating_sub(REACH).max(self.x)..(right + REACH).min(self.x + self.w) {
+                let cell = &mut c.cells[y * c.width + x];
+                // What could not be told from the panel is not sent, and what goes before it ends without a step.
+                let [up, down] = [up, down].map(|k| (k * across[x] - 0.018).max(0.0));
+                if cell.bg != panel || up.max(down) < 0.004 { continue; }
+                let [up, down] = [up, down].map(|k| mix(c.theme.panel, color, k));
+                if cell.ch != ' ' { cell.bg = mix(up, down, 0.5); } else if up == down { cell.bg = down; } else { *cell = Cell { ch: '\u{2580}', fg: up, bg: down }; }
+            }
+        }
     }
     /// A division of the panel in its top left corner, over the oldest part of the graph. It shares the border.
     fn draw_large(&self, c: &mut Canvas, large: &Large, color: Rgb, style: Style) {
@@ -2012,11 +2150,16 @@ impl Panel<'_> {
         // Lighter at the top, always readable on the background.
         let shade = |dot: usize| mix(th.text, color, 0.5 + 0.35 * dot as f64 / tall as f64);
         let mut at = left + large.lead;
+        let square = large.glyphs.iter().any(|g| !g.rows.is_empty());
         for Glyph { width, rows, text } in &large.glyphs {
             for (row, line) in text.iter().enumerate() {
-                for (column, ch) in line.iter().enumerate() { c.put(at + column, top + large.rows - text.len() + row, *ch, shade(row * 2), th.panel); }
+                for (column, ch) in line.iter().enumerate() {
+                    // Next to square dots, which have a margin below, ordinary text goes one line higher.
+                    let y = large.rows - text.len() + row - usize::from(square);
+                    c.put(at + column, top + y, *ch, if large.gap == 0 { shade(tall / 2) } else { shade(y * 2) }, th.panel);
+                }
             }
-            if !text.is_empty() { at += width + 1; continue; }
+            if !text.is_empty() { at += width + large.gap; continue; }
             // Aligned at the bottom, so a point stays on the line.
             let lit = |dot: usize, column: usize| (dot + rows.len() + 1).checked_sub(tall).and_then(|r| rows.get(r)).is_some_and(|r| r >> (width - 1 - column) & 1 == 1);
             // Four braille dots for each one, without the outer corners and with the steps of the diagonals filled.
@@ -2181,11 +2324,12 @@ mod tests {
         assert_eq!(row(&a), DrawerRow::Module(0));
         a.handle(Input::Enter, t); assert_eq!(a.take_requests(), [Request::Toggle("alpha".into())]);
         a.handle(Input::Delete, t); assert!(a.take_requests().is_empty(), "nothing to remove yet");
-        a.draw(&mut c, t); assert!(screen(&c).contains("Download") && screen(&c).contains("1.0.0 About alpha"));
+        a.draw(&mut c, t); assert!(screen(&c).contains("Download") && screen(&c).contains("1.0.0 ─") && screen(&c).contains("│ About alpha"));
         a.set_modules(vec![module("alpha", Status::Downloading { received: 60, total: Some(100) }, &[]), module("beta", Status::On, &["action fix Fix it", "note All right"])], t);
         a.draw(&mut c, t); assert!(screen(&c).contains("60%"));
         a.handle(Input::Enter, t); assert!(a.take_requests().is_empty(), "busy");
         a.handle(Input::Down, t); assert_eq!(row(&a), DrawerRow::Module(1));
+        a.handle(Input::Char('x'), t); assert!(a.take_requests().is_empty(), "it asks first");
         a.handle(Input::Char('x'), t); assert_eq!(a.take_requests(), [Request::Remove("beta".into())]);
         a.handle(Input::Down, t); a.handle(Input::Enter, t);
         assert_eq!(a.take_requests(), [Request::Act("beta".into(), "fix".into())]);
@@ -2235,13 +2379,13 @@ mod tests {
         let text = screen(&c);
         let square = |text: &str| text.contains(['┌', '┐', '└', '┘']);
         assert!(!square(&text) && ['╭', '╮', '╰', '╯'].iter().all(|ch| text.matches(*ch).count() >= 4), "{text}");
-        assert!(["\u{e0b6}RUST TERMINAL TASK MONITOR\u{e0b0} read-only\u{e0b4}", "\u{e0b6}CPU\u{e0b4}", "\u{e0b6}S\u{e0b0}settings\u{e0b4}"].iter().all(|p| text.contains(p)), "{text}");
+        assert!(["\u{e0b6}dotop\u{e0b0} read-only\u{e0b4}", "\u{e0b6}CPU\u{e0b4}", "\u{e0b6}S\u{e0b0}settings\u{e0b4}"].iter().all(|p| text.contains(p)), "{text}");
         // The click on the key of the settings is where it is drawn.
         let (x0, x1, y) = a.layout.settings_toggle.unwrap();
         assert_eq!(text.lines().nth(y).unwrap().chars().skip(x0).take(x1 - x0).collect::<String>(), "\u{e0b6}S\u{e0b0}settings\u{e0b4}");
         a.handle(Input::Char('1'), t); a.draw(&mut c, t); let text = screen(&c);
         assert!(!square(&text) && ['╭', '╮', '╰', '╯'].iter().all(|ch| text.matches(*ch).count() == 1), "{text}");
-        assert!(["MONITOR\u{e0b0}  CELL\u{e0b4}", "\u{e0b6}STATE\u{e0b4}", "\u{e0b6}DAY\u{e0b4} 80% ", "\u{e0b6}Esc\u{e0b0}back\u{e0b4} \u{e0b6}Space\u{e0b0}pause\u{e0b4}"].iter().all(|p| text.contains(p)), "{text}");
+        assert!(["dotop\u{e0b0}  CELL\u{e0b4}", "\u{e0b6}STATE\u{e0b4}", "\u{e0b6}DAY\u{e0b4} 80% ", "\u{e0b6}Esc\u{e0b0}back\u{e0b4} \u{e0b6}Space\u{e0b0}pause\u{e0b4}"].iter().all(|p| text.contains(p)), "{text}");
         a.settings.drawing = Drawing::Ascii; a.draw(&mut c, t); assert!(screen(&c).is_ascii());
         a.settings.drawing = Drawing::Auto; a.handle(Input::Escape, t);
         a.set_modules(vec![module("cell", Status::On, &["data 0 A|1", "card 0 State|x|y", "chart 0 Day|80%|100%,0%|a,b|20,40"])], t); a.look = Look::Plain; a.draw(&mut c, t);
@@ -2303,6 +2447,112 @@ mod tests {
         assert!(!sent.contains("\x1bP1;") && text.contains("\u{e903} p1.exe"), "{text}");
         assert!(!frame(&mut a, Look::Plain, false, 1, 20).0.contains(|c| c >= '\u{e000}'));
     }
+    #[test] fn the_whole_description_of_a_module_is_shown() {
+        let t = Instant::now(); let mut a = App::new(Settings::default(), true);
+        let long = "One more column in the list: read and written, GPU memory, NPU, connections, threads or handles";
+        let mut m = module("column", Status::On, &["option what What|a=A|b=B"]); m.card.about = [long.into(), String::new()];
+        a.set_modules(vec![m], t); a.handle(Input::Char('s'), t); for _ in 0..ITEMS.len() { a.handle(Input::Down, t); }
+        assert!(wrap(long, 40).iter().all(|l| l.chars().count() <= 40) && wrap(long, 40).join(" ") == long && wrap("", 9).is_empty());
+        // Also with one of its settings, in any style and any width, and never over the list.
+        for (w, h) in [(120, 34), (56, 40), (300, 60)] { for d in [Drawing::Auto, Drawing::Ascii] {
+            a.settings.drawing = d; let mut c = Canvas::new(w, h); a.draw(&mut c, t); let text = screen(&c);
+            assert!(long.split(' ').all(|word| text.contains(word)) && text.contains("COLUMN"), "{w}x{h} {text}");
+        } }
+        // In a low window, one line, so there is room for the list.
+        a.settings.drawing = Drawing::Auto; let mut c = Canvas::new(120, 14); a.draw(&mut c, t); assert!(!screen(&c).contains("handles"));
+    }
+    #[test] fn modules_have_a_switch_a_download_and_a_trash() {
+        assert!(CONTROLS.lines().count() == 12 && CONTROLS.lines().all(|l| l.len() == 128) && controls().iter().all(|t| t.2.iter().any(|row| *row != 0)));
+        let t = Instant::now(); let mut a = App::new(Settings::default(), true); a.set_look(Look::Memory, true);
+        a.set_modules(vec![module("alpha", Status::On, &[]), module("beta", Status::Off, &[]), module("gamma", Status::Available, &[]), module("delta", Status::Invalid, &[])], t);
+        a.handle(Input::Char('s'), t); let mut c = Canvas::new(120, 40); a.draw(&mut c, t);
+        let code = |c: &char| ('\u{ef20}'..='\u{ef7f}').contains(c);
+        let row = |c: &Canvas, name: &str| { let y = (0..40).find(|y| screen(c).lines().nth(*y).unwrap().contains(&format!(" {name} "))).unwrap(); let from = a_set(&screen(c)); (y, screen(c).lines().nth(y).unwrap().chars().skip(from).collect::<String>()) };
+        fn a_set(text: &str) -> usize { let line = text.lines().find(|l| l.contains("SETTINGS")).unwrap(); line[..line.find("SETTINGS").unwrap()].chars().count() }
+        let (y, on) = row(&c, "ALPHA"); let (_, off) = row(&c, "BETA"); let (_, get) = row(&c, "GAMMA"); let (_, bad) = row(&c, "DELTA");
+        let count = |s: &str| s.chars().filter(code).count();
+        assert_eq!((count(&on), count(&off), count(&get), count(&bad)), (5, 5, 2, 2), "{}", screen(&c));
+        assert!(on != off && bad.contains("Reinstall") && ![&on, &off, &get, &bad].iter().any(|l| l.contains(['<', '>'])));
+        let (_, setting) = row(&c, "Language"); assert!(count(&setting) == 2 && !setting.contains('<'), "{setting}");
+        // The trash removes, and the rest of the row turns it off.
+        let x = a.layout.set.value_x;
+        // It asks first, and only the same again is a yes: neither another key nor waiting.
+        let trash = |a: &mut App, at: Instant| { a.handle(Input::Click(x + 18, y), at); a.take_requests() };
+        assert!(trash(&mut a, t).is_empty()); let mut asking = Canvas::new(120, 40); a.draw(&mut asking, t); assert!(row(&asking, "ALPHA").1.contains("Remove?"));
+        a.draw(&mut c, after(t, 5000)); assert!(!screen(&c).contains("Remove?") && trash(&mut a, after(t, 5100)).is_empty());
+        a.handle(Input::Down, after(t, 5200)); assert!(trash(&mut a, after(t, 5300)).is_empty());
+        assert_eq!(trash(&mut a, after(t, 5400)), [Request::Remove("alpha".into())]);
+        a.handle(Input::Click(x + 22, y), t); assert_eq!(a.take_requests(), [Request::Toggle("alpha".into())]);
+        // With words where the window keeps nothing.
+        a.set_look(Look::Shapes, false); let mut c = Canvas::new(120, 40); a.draw(&mut c, t); let text = screen(&c);
+        assert!(!text.contains(|c| code(&c)) && text.contains("X Remove") && text.contains("Download") && text.contains("Off"), "{text}");
+        for _ in 0..2 { assert!(a.take_requests().is_empty()); a.handle(Input::Click(x + 16, y), t); } assert_eq!(a.take_requests(), [Request::Remove("alpha".into())]);
+    }
+    #[test] fn large_values_can_be_drawn_cell_by_cell() {
+        let t = Instant::now(); let mut a = App::new(Settings::default(), true);
+        let mut lines: Vec<String> = (0..7).map(|i| format!("tile c{i} {}", format!("{:04x}", i + 1).repeat(32))).collect();
+        lines.extend("0123456789".chars().map(|ch| format!("figure 0 {ch} c0,-,c1/c2,c3,c4/c5,c5,c5")));
+        lines.extend(["figure 0 . -/-/c6".into(), "large cpu ram".into(), "keep".into()]);
+        lines.extend("0123456789.".chars().map(|ch| format!("glyph 0 {ch} ###/###/###/###/###/###")));
+        lines.extend("0123456789.".chars().map(|ch| format!("ascii 0 {ch} |||,|||,|||")));
+        let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+        a.set_modules(vec![module("big", Status::On, &lines)], t);
+        a.ingest(snapshot(1, 5.0, &(1..=20).map(|p| (p, Some(1.0), 1)).collect::<Vec<_>>()), t);
+        for i in 0..200 { a.sample(Some(18.2), Some((9, 10)), after(t, i * 250)); a.draw(&mut Canvas::new(120, 34), after(t, i * 250)); }
+        (a.target_cpu, a.shown_cpu) = (18.2, 18.2);
+        let at = after(t, 50_000);
+        let mut frame = |look, keeps, w, h| {
+            a.set_look(look, keeps); let mut c = Canvas::new(w, h); let mut sent = String::new();
+            a.draw(&mut c, at); a.draw(&mut c, after(at, 40)); c.flush(&mut sent); (screen(&c), sent)
+        };
+        let code = |c: char| ('\u{ef20}'..='\u{ef7f}').contains(&c);
+        for look in [Look::Memory, Look::Own, Look::Symbols] {
+            // 3 by 3 cells for each figure, without space between them, and the sign as ordinary text on the last line.
+            let (text, sent) = frame(look, true, 120, 34);
+            let row = |n: usize| text.lines().nth(4 + n).unwrap().chars().skip(3).take(13).collect::<Vec<_>>();
+            let (top, last) = (row(0), row(2));
+            assert!(text.lines().nth(3).unwrap().chars().skip(3).take(12).all(|c| c == ' '), "a blank line below the title: {text}");
+            assert!(code(top[0]) && top[1] == ' ' && code(top[2]) && top[3] == top[0] && top[6] == ' ' && code(top[7]) && top[10] == ' ', "{look:?} {text}");
+            assert!(last[..10].iter().all(|c| code(*c)) && last[10..12] == ['%', ' '] && last[6] != last[5], "{look:?} {text}");
+            assert!(!text.contains(|c| c as u32 >= FIRST_DRAWING as u32), "none of our codes: {text}");
+            // Seven cells in four places, and each one once.
+            assert!(sent.contains(";1;16;1;2;32;1{ @"), "{look:?}");
+        }
+        // Where the window keeps nothing, the square dots of the module, with the sign beside them. Without room, the title.
+        let (text, _) = frame(Look::Shapes, false, 120, 34);
+        assert!(!text.contains(code) && text.lines().nth(5).unwrap().contains("⣿ %"), "{text}");
+        let (text, _) = frame(Look::Memory, true, 60, 12); assert!(text.contains("18.2%"), "{text}");
+        a.settings.drawing = Drawing::Ascii; let mut c = Canvas::new(120, 34); a.draw(&mut c, at);
+        assert!(screen(&c).contains("||| ||| ||| ||| %"), "{}", screen(&c));
+        // The largest size that fits, and only its cells take a place.
+        let mut big: Vec<String> = (0..40).map(|i| format!("tile d{i} {}", format!("{:04x}", i + 100).repeat(32))).collect();
+        let row = |from: usize| (from..from + 5).map(|i| format!("d{i}")).collect::<Vec<_>>().join(",");
+        big.extend("0123456789".chars().map(|ch| format!("figure 1 {ch} {}/{}/{}/{}/{}", row(0), row(5), row(10), row(15), row(20))));
+        big.push("figure 1 . -/-/-/-/d39".into());
+        let mut m = a.modules()[0].clone(); let small = m.clone(); for line in &big { assert!(m.output.read(line), "{line}"); }
+        a.set_modules(vec![m], at); a.settings.drawing = Drawing::Auto; a.set_look(Look::Memory, true);
+        for (w, h, wide) in [(150, 40, 17), (150, 24, 11), (82, 40, 11)] {
+            let mut c = Canvas::new(w, h); let mut sent = String::new(); a.draw(&mut c, at); c.flush(&mut sent); let text = screen(&c);
+            let line = text.lines().find(|l| l.contains('%') && l.contains(code) && !l.contains("CPU")).unwrap_or_else(|| panic!("{w}x{h} {text}"));
+            assert_eq!(line.chars().skip(3).position(|c| c == '%'), Some(wide - 1), "{w}x{h} {text}");
+            // 14 places or 4, less those that were already there, and the few icons that had them before.
+            assert!((if wide == 17 { 14..=18 } else { 0..=8 }).contains(&sent.matches("\x1bP1;").count()), "{w}x{h} {}", sent.matches("\x1bP1;").count());
+        }
+        a.settings.drawing = Drawing::Ascii; a.set_modules(vec![small], at); a.draw(&mut c, at);
+        // Light behind them: the same characters, and nothing in ASCII.
+        let mut m = a.modules()[0].clone(); m.output.glow = 100; a.set_modules(vec![m], at);
+        let mut lit = Canvas::new(120, 34); a.draw(&mut lit, at); assert_eq!(screen(&lit), screen(&c));
+        a.settings.drawing = Drawing::Auto; a.set_look(Look::Memory, true); let mut lit = Canvas::new(120, 34); a.draw(&mut lit, at);
+        let panel = Canvas::near(lit.theme.panel); let of = |x: usize, y: usize| lit.cells[y * 120 + x].bg;
+        assert!(of(6, 5) != panel && of(6, 5) != of(14, 5) && of(35, 5) == panel && of(6, 1) != panel, "{:?}", of(6, 5));
+        for (w, h) in [(56, 12), (56, 40), (100, 22), (400, 60)] { a.draw(&mut Canvas::new(w, h), at); }
+        let mut m = a.modules()[0].clone(); m.output.glow = 0; a.set_modules(vec![m], at);
+        // With one digit less, the rest stays where it was.
+        (a.target_cpu, a.shown_cpu) = (8.2, 8.2); let shorter = at + Duration::from_secs(1);
+        a.settings.drawing = Drawing::Auto; a.set_look(Look::Memory, true); let mut c = Canvas::new(120, 34); a.draw(&mut c, shorter); let text = screen(&c);
+        let last = text.lines().nth(6).unwrap().chars().skip(3).take(13).collect::<Vec<_>>();
+        assert!(last[..3] == [' '; 3] && last[3..10].iter().all(|c| code(*c)) && last[10..12] == ['%', ' '], "{text}");
+    }
     #[test] fn a_drawing_is_sent_as_the_window_expects() {
         let mut dots = [0u32; 32]; (dots[0], dots[7], dots[31]) = (0x8000_0001, 0x0001_0000, 0x4000_0000);
         let mut out = String::new(); send(&mut out, 26, 'x', Some(dots));
@@ -2322,7 +2572,7 @@ mod tests {
         assert!(general.contains(" 1 details ") && general.contains("1 details  "), "{general}");
         a.handle(Input::Char('1'), t); a.draw(&mut c, t);
         let text = screen(&c);
-        assert!(["RUST TERMINAL TASK MONITOR / CELL", "├─ LAST 24 H 80% ─", "■ battery ■ plugged ■ saver ", "100%", "50%", " 0%", "21:00", "9:00", "POWER 6 W", "Health", "213", "┌─ STATE ─", "3 h left", "40 / 50 Wh", "├─ BATTERY ─", "Voltage", "⣿"].iter().all(|p| text.contains(p)), "{text}");
+        assert!(["dotop / CELL", "├─ LAST 24 H 80% ─", "■ battery ■ plugged ■ saver ", "100%", "50%", " 0%", "21:00", "9:00", "POWER 6 W", "Health", "213", "┌─ STATE ─", "3 h left", "40 / 50 Wh", "├─ BATTERY ─", "Voltage", "⣿"].iter().all(|p| text.contains(p)), "{text}");
         a.handle(Input::Char('1'), t); a.draw(&mut c, t); assert_eq!(screen(&c), general);
         // A click on its box opens it, and on the way back closes it. Turned off, it closes by itself.
         let (x, y) = { let v = &a.view_areas[0]; (v.0 + 3, v.1 + 1) };

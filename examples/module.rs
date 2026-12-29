@@ -34,6 +34,17 @@ fn main() -> io::Result<()> {
     for (ch, drawing) in "0123456789%".chars().zip(["###/#.#/###", "##./.#./###", "##./.#./.##", "###/.##/###", "#.#/###/..#", ".##/.#./##.", "#../###/###", "###/..#/..#", ".##/###/##.", "###/###/..#", "#.#/.#./#.#"]) {
         writeln!(out, "glyph 0 {ch} {drawing}")?;
     }
+    // The same dot by dot, for the windows that keep drawings: here a cell for each digit, with the seven lines of a calculator.
+    // They are top, upper left, upper right, middle, lower left, lower right and bottom.
+    for (ch, lines) in "0123456789".chars().zip(["1110111", "0010010", "1011101", "1011011", "0111010", "1101011", "1101111", "1010010", "1111111", "1111011"]) {
+        let on = |i: usize| lines.as_bytes()[i] == b'1';
+        let cell: String = (0..32).map(|y| {
+            let across = matches!((y, on(0), on(3), on(6)), (2..=5, true, ..) | (14..=17, _, true, _) | (26..=29, _, _, true));
+            let (left, right) = match y { 2..=15 => (on(1), on(2)), 16..=29 => (on(4), on(5)), _ => (false, false) };
+            format!("{:04x}", if across { 0x3ffc } else { 0 } | if left { 0x3c00 } else { 0 } | if right { 0x003c } else { 0 })
+        }).collect();
+        writeln!(out, "tile n{ch} {cell}\nfigure 0 {ch} n{ch}")?;
+    }
     writeln!(out, "large modules")?;
     writeln!(out, "undo")?;
     // Its own icon, a face of 12 of 12 dots: three digits per row.

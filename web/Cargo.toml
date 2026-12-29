@@ -3,7 +3,7 @@ name = "taskmon-web"
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
-description = "The Rust Terminal Task Monitor panel compiled to WebAssembly, with made-up processes"
+description = "The panel of dotop compiled to WebAssembly, with made-up processes"
 publish = false
 
 [lib]

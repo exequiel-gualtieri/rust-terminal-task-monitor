@@ -193,7 +193,7 @@ impl Slot {
         View { chosen, card, status: self.status, local: self.local, update: self.update().map(|e| e.card.version.clone()), output }
     }
     /// `what`: "run", "off" or "do" and an action. The rest is the same for all.
-    fn launch(&mut self, what: &[&str], context: &[String; 6]) -> Option<Running> {
+    fn launch(&mut self, what: &[&str], context: &[String; 8]) -> Option<Running> {
         if !ordinary_file(&self.path) { self.status = Status::Invalid; return None; }
         // Nobody can change the file between the check and the start.
         let _guard = OpenOptions::new().read(true).share_mode(SHARE_READ).open(&self.path).ok()?;
@@ -203,7 +203,7 @@ impl Slot {
         Running::start(&self.card.id, &self.path, &args)
     }
     fn included(&self) -> bool { !self.local && INCLUDED.contains(&self.card.id.as_str()) }
-    fn start(&mut self, context: &[String; 6]) {
+    fn start(&mut self, context: &[String; 8]) {
         self.running = None; // the previous one ends before the new one starts
         if self.included() {
             self.status = Status::Failed;
@@ -234,7 +234,7 @@ impl Slot {
         true
     }
     /// True if something the panel shows has changed.
-    fn poll(&mut self, dir: &Path, now: Instant, paused: bool, context: &[String; 6]) -> bool {
+    fn poll(&mut self, dir: &Path, now: Instant, paused: bool, context: &[String; 8]) -> bool {
         if let Some(job) = self.job.clone() {
             let Ok(state) = job.lock() else { return false };
             match *state {
@@ -279,7 +279,7 @@ impl Slot {
         changed
     }
     /// Lets it undo what outlives this program, if it said it would need to.
-    fn off(&mut self, context: &[String; 6]) {
+    fn off(&mut self, context: &[String; 8]) {
         let undo = self.output.undo;
         self.stop();
         if undo { self.action = self.launch(&["off"], context); }
@@ -293,7 +293,7 @@ pub struct Host {
     next_poll: Instant,
     paused: bool,
     /// Words given to every module: language of the panel and process that shows it.
-    context: [String; 6],
+    context: [String; 8],
     /// What dotop.ini says of the installed modules that a local one hides in this run.
     hidden: Extras,
     pub listing: Listing,
@@ -322,7 +322,7 @@ impl Host {
         let is_local = |id: &str| slots.iter().any(|s: &Slot| s.local && s.card.id == id);
         let hidden = Extras { on: extras.on.iter().filter(|id| is_local(id)).cloned().collect(),
             options: extras.options.iter().filter(|((id, _), _)| is_local(id)).map(|(k, v)| (k.clone(), v.clone())).collect(), ..Extras::default() };
-        let context = ["--lang".into(), code(lang).into(), "--host".into(), std::process::id().to_string(), "--units".into(), units.code().into()];
+        let context = ["--lang".into(), code(lang).into(), "--host".into(), std::process::id().to_string(), "--units".into(), units.code().into(), "--dotop".into(), env!("CARGO_PKG_VERSION").into()];
         let mut host = Self { slots, dir, next_poll: Instant::now(), paused: false, context, hidden, listing: Listing::Idle, listing_job: None, changed: true };
         for slot in &mut host.slots { if slot.wanted && slot.status == Status::Off { slot.start(&host.context); } }
         host
@@ -448,7 +448,7 @@ impl Host {
         for slot in &mut self.slots { if slot.poll(&self.dir, now, self.paused, &self.context) { self.changed = true; } }
     }
 }
-fn say(context: &[String; 6], en: &str, es: &str) -> String { if context[1] == "es" { es } else { en }.into() }
+fn say(context: &[String; 8], en: &str, es: &str) -> String { if context[1] == "es" { es } else { en }.into() }
 fn code(lang: Lang) -> &'static str { if lang == Lang::En { "en" } else { "es" } }
 
 #[cfg(test)]

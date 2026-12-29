@@ -1,9 +1,11 @@
-**taskmon is now called dotop.** Another process monitor for the terminal already uses the name taskmon, so this one changes its own. It is the same program, and its full name is still Rust Terminal Task Monitor.
+**Modules are easier to handle, and can draw large numbers in full detail.** The program is now simply called dotop, also in its title.
 
-- **To update,** extract the `.zip` in the folder where you have `taskmon.exe` and open `dotop.exe`. Your settings are copied to `dotop.ini` and your modules keep working. You can then delete `taskmon.exe` and `taskmon.ini`.
-- If you use `taskmon` in scripts or shortcuts, change the name there too.
-- **A logo in dots, and a new icon.** The logo is on the screen that asks for a larger window. Turned upside down, it reads the same.
-- **Settings:** the names of some modules in Spanish no longer lose their last letter.
+- **Settings:** each module has a switch, a download button and a bin. The bin asks before it removes anything. In windows that cannot keep drawings, such as Windows Terminal before 1.22, they are still words.
+- **The whole description of a module** is now in a box at the bottom. Long ones used to be cut.
+- **Large numbers:** they are aligned to the right, so they no longer move when a digit comes or goes, and there is a line between them and the title.
+- **For those who write modules:** `tile` and `figure` draw the large numbers cell by cell, in up to three sizes, and `glow` puts light behind them. They are in `docs/modules.md`. Modules made for earlier versions work the same.
+
+To update, extract the `.zip` in the folder where you have dotop. If you come from `taskmon`, your settings are copied to `dotop.ini` and your modules keep working.
 
 Download the `.zip`, extract it and open `dotop.exe`.
 

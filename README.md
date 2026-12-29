@@ -2,7 +2,7 @@
 
 <img src="docs/logo.svg" alt="dotop" width="420">
 
-### Rust Terminal Task Monitor
+### Task monitor for the terminal, made with Rust
 
 **See what your PC is doing.** An animated process monitor for the Windows terminal, with braille, block and ASCII graphs.
 
@@ -53,7 +53,7 @@ cargo build --release
 | `Q` `Esc` `Ctrl+C` | Quit |
 
 ### Modules
-Modules add things to the panel: disk, network and NPU activity, large percentages over the graphs, a battery monitor, and whatever comes next. The program works the same without them and knows none in advance. In Settings (`S`), choose *Available modules* and then the one you want.
+Modules add things to the panel: disk, network and NPU activity, large percentages over the graphs, a battery monitor, and whatever comes next. The program works the same without them and knows none in advance. In Settings (`S`), choose *Available modules* and then the one you want. Each one has a switch, and a bin that asks before removing it (`X` twice does the same).
 
 Each module is a separate program from [its own repository](https://github.com/exequiel-gualtieri/rust-terminal-task-monitor-modules), which is a Git submodule of this one (`modules-src`). Before installing it, dotop checks the signature of its card and the SHA-256 of the file, and it checks the file again every time it starts it. Modules run without administrator rights and stop when you turn them off. If one fails, only that one stops. Nothing is downloaded or updated on its own.
 

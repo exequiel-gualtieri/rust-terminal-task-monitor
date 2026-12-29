@@ -26,7 +26,6 @@ code { font-size: 0.9em; }
 
 .top { display: flex; flex-wrap: wrap; gap: 0.5rem 2rem; justify-content: space-between; align-items: baseline; padding-block: 1.5rem; }
 .name { font-weight: 700; text-decoration: none; }
-.name span { margin-inline-start: 0.5rem; font-weight: 400; }
 nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1.75rem; }
 .top a { padding-block: 0.25rem; }
 
